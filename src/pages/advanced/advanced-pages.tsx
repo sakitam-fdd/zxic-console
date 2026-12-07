@@ -6,7 +6,6 @@ import {
   Copy,
   Cpu,
   CreditCard,
-  KeyRound,
   LockKeyhole,
   Power,
   RefreshCw,
@@ -27,21 +26,17 @@ import {
   FormField,
   Input,
   NativeSelectWrap,
+  PasswordInput,
   Select,
   Switch,
   Textarea,
 } from "@/components/ui/primitives";
-import { getApi, getValues, postApi } from "@/features/device/api";
+import { submitDevice } from "@/features/device/actions";
+import { getApi, getResideBand, getValues, postApi } from "@/features/device/api";
 import { useDeviceStore } from "@/features/device/store";
 import { useConfirm } from "@/features/feedback/confirm-provider";
-import { resultSucceeded } from "@/lib/utils";
-
-async function deviceAction(request: Promise<Record<string, string>>, successMessage: string) {
-  const result = await request;
-  if (!resultSucceeded(result)) throw new Error(String(result.result || "设备拒绝执行"));
-  toast.success(successMessage);
-  return result;
-}
+import { copyText, formatResideBand, unmaskPassword } from "@/lib/utils";
+import { CellLockCard } from "./cell-lock-card";
 
 interface SimForm {
   current: string;
@@ -52,7 +47,16 @@ interface SimForm {
   cardCount: string;
   unlockTries: string;
   unlockCode: string;
+  networkLockStatus: string;
+  networkUnlockTries: string;
+  networkUnlockCode: string;
 }
+
+const ALL_CARD_OPTIONS: ReadonlyArray<readonly [string, string]> = [
+  ["0", "外置 SIM 卡"],
+  ["1", "内置 SIM 卡 1"],
+  ["2", "内置 SIM 卡 2"],
+];
 
 export function SimSwitchPage() {
   const [loading, setLoading] = useState(true);
@@ -61,11 +65,15 @@ export function SimSwitchPage() {
     defaultCard: "0",
     autoSwitch: "0",
     runningDetect: "0",
-    lockStatus: "",
+    lockStatus: "unlock",
     cardCount: "",
     unlockTries: "0",
     unlockCode: "",
+    networkLockStatus: "",
+    networkUnlockTries: "0",
+    networkUnlockCode: "",
   });
+  const confirm = useConfirm();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -78,20 +86,26 @@ export function SimSwitchPage() {
         "sim_default_type",
         "sim_lock_status",
         "cstm_webui_simswitch",
+        "lock_network_status",
+        "unlock_nck_time",
       ]);
       let tries = "0";
-      if (data.sim_lock_status !== "unlock") {
-        tries = (await getApi("cmd=sim_unlock_nck_time")).sim_unlock_nck_time;
+      if (data.sim_lock_status === "lock") {
+        tries =
+          (await getApi("cmd=sim_unlock_nck_time").catch(() => ({ sim_unlock_nck_time: "0" })))
+            .sim_unlock_nck_time || "0";
       }
       setForm((current) => ({
         ...current,
-        current: data.sim_current_type,
-        defaultCard: data.sim_default_type,
-        autoSwitch: data.sim_auto_switch_enable,
-        runningDetect: data.sim_switch_running_detect,
-        lockStatus: data.sim_lock_status,
-        cardCount: data.sim_switch_number,
+        current: data.sim_current_type || "0",
+        defaultCard: data.sim_default_type || "0",
+        autoSwitch: data.sim_auto_switch_enable || "0",
+        runningDetect: data.sim_switch_running_detect || "0",
+        lockStatus: data.sim_lock_status || "unlock",
+        cardCount: data.sim_switch_number || "",
         unlockTries: tries,
+        networkLockStatus: data.lock_network_status || "",
+        networkUnlockTries: data.unlock_nck_time || "0",
       }));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "SIM 信息读取失败");
@@ -104,10 +118,20 @@ export function SimSwitchPage() {
     void load();
   }, [load]);
 
-  async function submit() {
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (
+      !(await confirm({
+        title: "保存 SIM 切换策略？",
+        description: "更改默认 SIM 卡或自动切换策略后，设备可能重新初始化卡槽与网络。",
+        confirmLabel: "确认保存",
+      }))
+    ) {
+      return;
+    }
     setLoading(true);
     try {
-      await deviceAction(
+      await submitDevice(
         postApi({
           sim_auto_switch_enable: form.autoSwitch,
           sim_default_type: form.defaultCard,
@@ -115,6 +139,7 @@ export function SimSwitchPage() {
           goformId: "SIM_SWITCH",
         }),
         "SIM 切换策略已保存",
+        { allowProcessing: true },
       );
       await load();
     } catch (error) {
@@ -124,21 +149,24 @@ export function SimSwitchPage() {
     }
   }
 
-  async function unlock() {
-    if (!form.unlockCode) {
+  async function unlockSim(event: React.FormEvent) {
+    event.preventDefault();
+    if (!form.unlockCode.trim()) {
       toast.error("请输入 SIM 切换解锁码");
       return;
     }
     setLoading(true);
     try {
-      await deviceAction(
+      await submitDevice(
         postApi({
-          sim_unlock_code: form.unlockCode,
+          sim_unlock_code: form.unlockCode.trim(),
           notCallback: "true",
           goformId: "GORORM_UNLOCK_SIM",
         }),
         "解锁请求已发送",
+        { allowProcessing: true },
       );
+      setForm((prev) => ({ ...prev, unlockCode: "" }));
       await load();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "解锁失败");
@@ -147,11 +175,43 @@ export function SimSwitchPage() {
     }
   }
 
-  const cardOptions = [
-    ["0", "外置 SIM 卡"],
-    ["1", "内置 SIM 卡 1"],
-    ["2", "内置 SIM 卡 2"],
-  ];
+  async function unlockNetwork(event: React.FormEvent) {
+    event.preventDefault();
+    if (!form.networkUnlockCode.trim()) {
+      toast.error("请输入网络解锁码（NCK）");
+      return;
+    }
+    setLoading(true);
+    try {
+      await submitDevice(
+        postApi({
+          goformId: "UNLOCK_NETWORK",
+          unlock_network_code: form.networkUnlockCode.trim(),
+          notCallback: "true",
+        }),
+        "网络解锁请求已发送",
+        { allowProcessing: true },
+      );
+      setForm((prev) => ({ ...prev, networkUnlockCode: "" }));
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "网络解锁失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const slotCount = Number.parseInt(form.cardCount, 10);
+  const cardOptions =
+    Number.isFinite(slotCount) && slotCount > 0
+      ? ALL_CARD_OPTIONS.slice(0, Math.min(ALL_CARD_OPTIONS.length, slotCount))
+      : ALL_CARD_OPTIONS;
+
+  const isSimLocked = form.lockStatus === "lock";
+  const isNetworkLocked =
+    form.networkLockStatus === "1" ||
+    form.networkLockStatus === "lock" ||
+    form.networkLockStatus === "locked";
 
   return (
     <div className="space-y-6">
@@ -160,8 +220,8 @@ export function SimSwitchPage() {
         title="SIM 卡管理"
         description="选择默认 SIM 卡、配置故障自动切换，并查看当前卡槽与解锁状态。"
         actions={
-          <Badge variant={form.lockStatus === "unlock" ? "success" : "warning"}>
-            {form.lockStatus === "unlock" ? "已解锁" : "需要解锁"}
+          <Badge variant={isSimLocked ? "warning" : "success"}>
+            {isSimLocked ? "切换受限" : "已解锁"}
           </Badge>
         }
       />
@@ -174,16 +234,47 @@ export function SimSwitchPage() {
           </HelpCard>
         }
       >
-        {form.lockStatus === "unlock" ? (
+        {isSimLocked ? (
           <SettingsCard
-            title="卡槽策略"
-            description={`设备识别到 ${form.cardCount || "—"} 个可切换卡槽`}
+            title="解锁 SIM 切换"
+            description={`剩余尝试次数：${form.unlockTries}`}
             loading={loading}
           >
-            <div className="grid gap-5">
-              <FormField label="当前 SIM 卡">
+            <form onSubmit={unlockSim} className="grid gap-5">
+              <div className="rounded-xl border border-amber-500/20 bg-amber-500/8 p-4 text-sm leading-6 text-amber-800 dark:text-amber-200">
+                <div className="flex items-center gap-2 font-medium">
+                  <LockKeyhole className="size-4" />
+                  当前设备限制了 SIM 卡切换
+                </div>
+                <p className="mt-1 opacity-80">错误解锁码可能耗尽尝试次数，请谨慎操作。</p>
+              </div>
+              <FormField label="SIM 解锁码" htmlFor="sim-unlock">
+                <PasswordInput
+                  id="sim-unlock"
+                  value={form.unlockCode}
+                  onChange={(event) =>
+                    setForm((value) => ({ ...value, unlockCode: event.target.value }))
+                  }
+                />
+              </FormField>
+              <div className="flex justify-end">
+                <Button type="submit" loading={loading}>
+                  <Unlock />
+                  提交解锁
+                </Button>
+              </div>
+            </form>
+          </SettingsCard>
+        ) : (
+          <SettingsCard
+            title="卡槽策略"
+            description={`设备识别到 ${form.cardCount || cardOptions.length} 个可切换卡槽`}
+            loading={loading}
+          >
+            <form onSubmit={submit} className="grid gap-5">
+              <FormField label="当前 SIM 卡" htmlFor="sim-current">
                 <NativeSelectWrap>
-                  <Select value={form.current} disabled>
+                  <Select id="sim-current" value={form.current} disabled>
                     {cardOptions.map(([value, label]) => (
                       <option key={value} value={value}>
                         {label}
@@ -192,9 +283,10 @@ export function SimSwitchPage() {
                   </Select>
                 </NativeSelectWrap>
               </FormField>
-              <FormField label="默认 SIM 卡">
+              <FormField label="默认 SIM 卡" htmlFor="sim-default">
                 <NativeSelectWrap>
                   <Select
+                    id="sim-default"
                     value={form.defaultCard}
                     onChange={(event) =>
                       setForm((value) => ({ ...value, defaultCard: event.target.value }))
@@ -209,9 +301,10 @@ export function SimSwitchPage() {
                 </NativeSelectWrap>
               </FormField>
               <div className="grid gap-5 sm:grid-cols-2">
-                <FormField label="自动切换">
+                <FormField label="自动切换" htmlFor="sim-auto-switch">
                   <NativeSelectWrap>
                     <Select
+                      id="sim-auto-switch"
                       value={form.autoSwitch}
                       onChange={(event) =>
                         setForm((value) => ({ ...value, autoSwitch: event.target.value }))
@@ -222,9 +315,10 @@ export function SimSwitchPage() {
                     </Select>
                   </NativeSelectWrap>
                 </FormField>
-                <FormField label="运行状态检测">
+                <FormField label="运行状态检测" htmlFor="sim-running-detect">
                   <NativeSelectWrap>
                     <Select
+                      id="sim-running-detect"
                       value={form.runningDetect}
                       disabled={form.autoSwitch !== "1"}
                       onChange={(event) =>
@@ -238,45 +332,49 @@ export function SimSwitchPage() {
                 </FormField>
               </div>
               <div className="flex justify-end">
-                <Button onClick={submit} loading={loading}>
+                <Button type="submit" loading={loading}>
                   <CreditCard />
                   保存切换策略
                 </Button>
               </div>
-            </div>
+            </form>
           </SettingsCard>
-        ) : (
+        )}
+
+        {isNetworkLocked ? (
           <SettingsCard
-            title="解锁 SIM 切换"
-            description={`剩余尝试次数：${form.unlockTries}`}
+            title="运营商网络锁（NCK）"
+            description={`剩余尝试次数：${form.networkUnlockTries}`}
             loading={loading}
           >
-            <div className="rounded-xl border border-amber-500/20 bg-amber-500/8 p-4 text-sm leading-6 text-amber-800 dark:text-amber-200">
-              <div className="flex items-center gap-2 font-medium">
-                <LockKeyhole className="size-4" />
-                当前设备限制了 SIM 卡切换
+            <form onSubmit={unlockNetwork} className="grid gap-5">
+              <div className="rounded-xl border border-amber-500/20 bg-amber-500/8 p-4 text-sm leading-6 text-amber-800 dark:text-amber-200">
+                <div className="flex items-center gap-2 font-medium">
+                  <LockKeyhole className="size-4" />
+                  设备已启用运营商网络锁
+                </div>
+                <p className="mt-1 opacity-80">
+                  输入运营商提供的 NCK 解锁码以解除网络锁定，切勿多次盲目尝试。
+                </p>
               </div>
-              <p className="mt-1 opacity-80">错误解锁码可能耗尽尝试次数，请谨慎操作。</p>
-            </div>
-            <div className="mt-5">
-              <FormField label="解锁码" htmlFor="sim-unlock">
-                <Input
-                  id="sim-unlock"
-                  value={form.unlockCode}
+              <FormField label="NCK 解锁码" htmlFor="network-unlock-code">
+                <PasswordInput
+                  id="network-unlock-code"
+                  value={form.networkUnlockCode}
                   onChange={(event) =>
-                    setForm((value) => ({ ...value, unlockCode: event.target.value }))
+                    setForm((value) => ({ ...value, networkUnlockCode: event.target.value }))
                   }
                 />
               </FormField>
-            </div>
-            <div className="mt-5 flex justify-end">
-              <Button onClick={unlock} loading={loading}>
-                <Unlock />
-                提交解锁
-              </Button>
-            </div>
+              <div className="flex justify-end">
+                <Button type="submit" loading={loading}>
+                  <Unlock />
+                  解锁网络
+                </Button>
+              </div>
+            </form>
           </SettingsCard>
-        )}
+        ) : null}
       </SettingsLayout>
     </div>
   );
@@ -290,6 +388,8 @@ interface BandOption {
 }
 
 export function CellularBandsPage() {
+  const canWrite = useDeviceStore((state) => state.capabilities.bandSelect);
+  const [currentBand, setCurrentBand] = useState("");
   const isR186x = useDeviceStore((state) => Boolean(state.config.is_r186x));
   const [loading, setLoading] = useState(true);
   const [bands, setBands] = useState<BandOption[]>([]);
@@ -308,14 +408,16 @@ export function CellularBandsPage() {
           getValues(["work_lte_band"]),
         ]);
         setR186x({
-          current: current.lte_band,
+          current: current.lte_band || "",
           selected: selected.work_lte_band?.replace(/,\d+$/, "") || "149,0,0,0,160,1,0,0",
         });
       } else {
-        const [selected, support] = await Promise.all([
+        const [selected, support, current] = await Promise.all([
           getApi("cmd=set_band_list"),
           getApi("cmd=get_support_band"),
+          getResideBand().catch(() => ({ result: "" })),
         ]);
+        setCurrentBand(formatResideBand(current.result));
         const selectedValues = (selected.set_band_list || "").split(",");
         setBands(
           Object.entries(support)
@@ -346,6 +448,7 @@ export function CellularBandsPage() {
   }, [load]);
 
   async function apply() {
+    if (!canWrite || loading) return;
     if (
       !(await confirm({
         title: "锁定蜂窝频段？",
@@ -357,20 +460,22 @@ export function CellularBandsPage() {
     setLoading(true);
     try {
       if (isR186x) {
-        await deviceAction(
+        await submitDevice(
           postApi({
             ping_google: "no",
             goformId: "SET_FREQ_BAND",
             work_lte_band: r186x.selected,
           }),
           "频段锁定请求已发送",
+          { allowProcessing: true },
         );
       } else {
         const selected = bands.filter((band) => band.checked).map((band) => band.value);
         if (!selected.length) throw new Error("至少选择一个设备支持的频段");
-        await deviceAction(
+        await submitDevice(
           postApi({ band_list: selected.join(","), goformId: "GOFORM_SET_BAND" }),
           "频段锁定请求已发送",
+          { allowProcessing: true },
         );
       }
     } catch (error) {
@@ -391,15 +496,13 @@ export function CellularBandsPage() {
       <PageHeader
         eyebrow="Cellular radio"
         title="蜂窝频段"
-        description="将蜂窝模块锁定到设备支持的 LTE、WCDMA 或其他频段，用于网络调优与故障排查。"
+        description="查看当前驻留频段和设备支持的频段。"
         actions={<Badge variant="warning">高级设置</Badge>}
       />
       <SettingsLayout
         aside={
           <HelpCard title="谨慎操作">
-            <p>仅选择运营商在当前地区实际使用的频段。</p>
-            <p>如果设备无法注册网络，请恢复为全部支持频段。</p>
-            <p>保存后设备会自动重启，控制台会短暂离线。</p>
+            <p>仅选择运营商在当前地区实际使用的频段。保存后设备会自动重启。</p>
           </HelpCard>
         }
       >
@@ -408,14 +511,22 @@ export function CellularBandsPage() {
           description={isR186x ? "R186x 专用频段模式" : "仅显示设备报告为支持的频段"}
           loading={loading}
         >
+          {!canWrite && (
+            <p className="mb-4 text-sm text-muted-foreground">
+              当前固件未开放手动选频，可查看频段信息。
+            </p>
+          )}
+          {!isR186x && <p className="mb-4 text-sm">当前驻留频段 {currentBand || "—"}</p>}
           {isR186x ? (
             <div className="grid gap-5">
-              <FormField label="当前频段">
-                <Input value={r186x.current} disabled />
+              <FormField label="当前频段" htmlFor="r186x-current-band">
+                <Input id="r186x-current-band" value={r186x.current} disabled />
               </FormField>
-              <FormField label="目标频段">
+              <FormField label="目标频段" htmlFor="r186x-target-band">
                 <NativeSelectWrap>
                   <Select
+                    id="r186x-target-band"
+                    disabled={!canWrite || loading}
                     value={r186x.selected}
                     onChange={(event) =>
                       setR186x((value) => ({ ...value, selected: event.target.value }))
@@ -440,10 +551,20 @@ export function CellularBandsPage() {
                   <div className="mb-3 flex items-center justify-between">
                     <p className="text-sm font-medium">{type} 频段</p>
                     <div className="flex gap-1">
-                      <Button variant="ghost" size="sm" onClick={() => toggleAll(type, true)}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!canWrite || loading}
+                        onClick={() => toggleAll(type, true)}
+                      >
                         全选
                       </Button>
-                      <Button variant="ghost" size="sm" onClick={() => toggleAll(type, false)}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!canWrite || loading}
+                        onClick={() => toggleAll(type, false)}
+                      >
                         清空
                       </Button>
                     </div>
@@ -454,6 +575,7 @@ export function CellularBandsPage() {
                       .map((band) => (
                         <CheckOption
                           key={band.value}
+                          disabled={!canWrite || loading}
                           checked={band.checked}
                           onChange={(checked) =>
                             setBands((current) =>
@@ -472,7 +594,7 @@ export function CellularBandsPage() {
             </div>
           )}
           <div className="mt-6 flex justify-end">
-            <Button onClick={apply} loading={loading}>
+            <Button onClick={apply} loading={loading} disabled={!canWrite}>
               <Antenna />
               应用频段设置
             </Button>
@@ -494,7 +616,18 @@ interface DdnsForm {
   status: string;
 }
 
+const DDNS_STATUS_LABELS: Record<string, string> = {
+  "-1": "未启用",
+  "0": "未连接 / 等待更新",
+  "1": "域名更新成功",
+  "2": "正在更新解析",
+  "3": "账户或密码认证失败",
+  "4": "域名格式或服务商无效",
+  "5": "连接服务器超时",
+};
+
 export function DdnsPage() {
+  const [canWrite, setCanWrite] = useState(false);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<DdnsForm>({
     enabled: false,
@@ -511,6 +644,7 @@ export function DdnsPage() {
     getValues(
       [
         "DDNS_Enable",
+        "hw_version",
         "DDNS_Mode",
         "DDNSProvider",
         "DDNSAccount",
@@ -521,44 +655,76 @@ export function DdnsPage() {
       ],
       true,
     )
-      .then((data) =>
+      .then((data) => {
+        setCanWrite(
+          data.DDNS_Enable === "1" ||
+            (Boolean(data.hw_version) &&
+              data.hw_version !== "F231ZC_V1.0_OM_OM" &&
+              data.DDNS_Enable === "0"),
+        );
         setForm({
           enabled: data.DDNS_Enable === "1",
           mode: data.DDNS_Mode || "manual",
           provider: data.DDNSProvider || "",
           account: data.DDNSAccount || "",
-          password: data.DDNSPassword || "",
+          password: unmaskPassword(data.DDNSPassword || ""),
           domain: data.DDNS || "",
           hash: data.DDNS_Hash_Value || "",
           status: data.DDNS_STATUS || "",
-        }),
-      )
+        });
+      })
       .catch((error) => toast.error(error instanceof Error ? error.message : "读取失败"))
       .finally(() => setLoading(false));
   }, []);
 
+  useEffect(() => {
+    if (!form.enabled) return;
+    let cancelled = false;
+    const pollStatus = async () => {
+      try {
+        const res = await getApi("cmd=getddns_status", true);
+        if (cancelled) return;
+        const nextStatus = res.getddns_status || res.DDNS_STATUS || "";
+        if (nextStatus) {
+          setForm((prev) => ({ ...prev, status: nextStatus }));
+        }
+      } catch {
+        // ignore transient polling failure
+      }
+    };
+    void pollStatus();
+    const timer = window.setInterval(() => void pollStatus(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [form.enabled]);
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (form.enabled && (!form.provider || !form.account || !form.password || !form.domain)) {
-      toast.error("启用 DDNS 时，服务商、账户、密码和域名均不能为空");
-      return;
-    }
-    if (form.provider === "freedns.afraid.org" && !form.hash) {
-      toast.error("FreeDNS 服务需要填写 Hash 值");
-      return;
+    if (!canWrite || loading) return;
+    if (form.enabled) {
+      if (!form.provider || !form.account.trim() || !form.password || !form.domain.trim()) {
+        toast.error("启用 DDNS 时，服务商、账户、密码和域名均不能为空");
+        return;
+      }
+      if (form.provider === "freedns.afraid.org" && !form.hash.trim()) {
+        toast.error("FreeDNS 服务需要填写 Hash 值");
+        return;
+      }
     }
     setLoading(true);
     try {
-      await deviceAction(
+      await submitDevice(
         postApi({
           goformId: "DDNS",
           DDNS_Enable: form.enabled ? "1" : "0",
           DDNS_Mode: form.mode,
           DDNSProvider: form.provider,
-          DDNS: form.domain,
+          DDNS: form.domain.trim(),
           DDNSPassword: form.password,
-          DDNSAccount: form.account,
-          DDNS_Hash_Value: form.hash,
+          DDNSAccount: form.account.trim(),
+          DDNS_Hash_Value: form.hash.trim(),
         }),
         "DDNS 设置已保存",
       );
@@ -568,6 +734,8 @@ export function DdnsPage() {
       setLoading(false);
     }
   }
+
+  const statusText = form.status ? DDNS_STATUS_LABELS[form.status] || form.status : "";
 
   return (
     <div className="space-y-6">
@@ -581,12 +749,17 @@ export function DdnsPage() {
             <Switch
               label="启用 DDNS"
               checked={form.enabled}
-              disabled={loading}
+              disabled={loading || !canWrite}
               onCheckedChange={(enabled) => setForm((value) => ({ ...value, enabled }))}
             />
           </div>
         }
       />
+      {!loading && !canWrite && (
+        <p role="status" className="text-sm text-muted-foreground">
+          当前固件未确认支持 DDNS 设置，已保留查询入口。
+        </p>
+      )}
       <SettingsLayout
         aside={
           <HelpCard>
@@ -597,16 +770,17 @@ export function DdnsPage() {
       >
         <SettingsCard
           title="动态域名配置"
-          description={form.status ? `状态：${form.status}` : "由设备定期更新域名解析"}
+          description={statusText ? `当前状态：${statusText}` : "由设备定期更新域名解析"}
           loading={loading}
         >
           <form onSubmit={submit} className="grid gap-5">
             <div className="grid gap-5 sm:grid-cols-2">
-              <FormField label="更新模式">
+              <FormField label="更新模式" htmlFor="ddns-mode">
                 <NativeSelectWrap>
                   <Select
+                    id="ddns-mode"
                     value={form.mode}
-                    disabled={!form.enabled}
+                    disabled={!form.enabled || !canWrite}
                     onChange={(event) =>
                       setForm((value) => ({ ...value, mode: event.target.value }))
                     }
@@ -616,11 +790,12 @@ export function DdnsPage() {
                   </Select>
                 </NativeSelectWrap>
               </FormField>
-              <FormField label="服务商">
+              <FormField label="服务商" htmlFor="ddns-provider">
                 <NativeSelectWrap>
                   <Select
+                    id="ddns-provider"
                     value={form.provider}
-                    disabled={!form.enabled}
+                    disabled={!form.enabled || !canWrite}
                     onChange={(event) =>
                       setForm((value) => ({ ...value, provider: event.target.value }))
                     }
@@ -635,19 +810,20 @@ export function DdnsPage() {
               </FormField>
             </div>
             <div className="grid gap-5 sm:grid-cols-2">
-              <FormField label="账户">
+              <FormField label="账户" htmlFor="ddns-account">
                 <Input
-                  disabled={!form.enabled}
+                  id="ddns-account"
+                  disabled={!form.enabled || !canWrite}
                   value={form.account}
                   onChange={(event) =>
                     setForm((value) => ({ ...value, account: event.target.value }))
                   }
                 />
               </FormField>
-              <FormField label="密码">
-                <Input
-                  type="password"
-                  disabled={!form.enabled}
+              <FormField label="密码" htmlFor="ddns-password">
+                <PasswordInput
+                  id="ddns-password"
+                  disabled={!form.enabled || !canWrite}
                   value={form.password}
                   onChange={(event) =>
                     setForm((value) => ({ ...value, password: event.target.value }))
@@ -655,25 +831,27 @@ export function DdnsPage() {
                 />
               </FormField>
             </div>
-            <FormField label="域名">
+            <FormField label="域名" htmlFor="ddns-domain">
               <Input
-                disabled={!form.enabled}
+                id="ddns-domain"
+                disabled={!form.enabled || !canWrite}
                 value={form.domain}
                 onChange={(event) => setForm((value) => ({ ...value, domain: event.target.value }))}
                 placeholder="router.example.com"
               />
             </FormField>
             {form.provider === "freedns.afraid.org" ? (
-              <FormField label="FreeDNS Hash">
+              <FormField label="FreeDNS Hash" htmlFor="ddns-hash">
                 <Input
-                  disabled={!form.enabled}
+                  id="ddns-hash"
+                  disabled={!form.enabled || !canWrite}
                   value={form.hash}
                   onChange={(event) => setForm((value) => ({ ...value, hash: event.target.value }))}
                 />
               </FormField>
             ) : null}
             <div className="flex justify-end">
-              <Button type="submit" loading={loading}>
+              <Button type="submit" loading={loading} disabled={!canWrite}>
                 <ServerCog />
                 保存 DDNS
               </Button>
@@ -731,13 +909,13 @@ export function Tr069Page() {
         setForm({
           enabled: data.tr069_enable === "1",
           acsUser: data.tr069_acs_username || "",
-          acsPassword: data.tr069_acs_password || "",
+          acsPassword: unmaskPassword(data.tr069_acs_password || ""),
           acsUrl: data.tr069_acs_url || "",
           informEnabled: data.tr069_inform_enable === "1",
           interval: data.tr069_inform_interval || "3600",
           authEnabled: data.tr069_cpe_auth_enable === "1",
           cpeUser: data.tr069_cpe_username || "",
-          cpePassword: data.tr069_cpe_password || "",
+          cpePassword: unmaskPassword(data.tr069_cpe_password || ""),
         }),
       )
       .catch((error) => toast.error(error instanceof Error ? error.message : "读取失败"))
@@ -746,11 +924,11 @@ export function Tr069Page() {
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (form.enabled && !form.acsUrl) {
+    if (form.enabled && !form.acsUrl.trim()) {
       toast.error("启用 TR-069 时必须填写 ACS 地址");
       return;
     }
-    if (form.informEnabled && Number(form.interval) < 1) {
+    if (form.enabled && form.informEnabled && Number(form.interval) < 1) {
       toast.error("定期上报周期必须大于 0 秒");
       return;
     }
@@ -764,20 +942,21 @@ export function Tr069Page() {
       return;
     setLoading(true);
     try {
-      await deviceAction(
+      await submitDevice(
         postApi({
           goformId: "GORORM_SET_TR069",
           tr069enanble: form.enabled ? "1" : "0",
-          tr069AcsName: form.acsUser,
+          tr069AcsName: form.acsUser.trim(),
           tr069AcsPassword: form.acsPassword,
-          tr069AcsAddress: form.acsUrl,
+          tr069AcsAddress: form.acsUrl.trim(),
           tr069InformEnable: form.informEnabled ? "1" : "0",
           tr069InformInterval: form.interval,
           tr069AuthEnable: form.authEnabled ? "1" : "0",
-          tr069CpeName: form.cpeUser,
+          tr069CpeName: form.cpeUser.trim(),
           tr069CpePassword: form.cpePassword,
         }),
         "TR-069 设置已提交",
+        { allowProcessing: true },
       );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "设置失败");
@@ -804,19 +983,21 @@ export function Tr069Page() {
       >
         <SettingsCard title="ACS 与 CPE" description="保存设置会触发设备重启" loading={loading}>
           <form onSubmit={submit} className="grid gap-6">
-            <div className="flex items-center justify-between rounded-xl border border-border bg-background/55 p-4">
-              <div>
+            <div className="flex items-center justify-between gap-4 rounded-xl border border-border bg-background/55 p-4">
+              <div className="min-w-0">
                 <p className="text-sm font-medium">启用 TR-069</p>
                 <p className="mt-1 text-xs text-muted-foreground">允许设备连接 ACS 远程管理平台</p>
               </div>
               <Switch
                 label="启用 TR-069"
                 checked={form.enabled}
+                disabled={loading}
                 onCheckedChange={(enabled) => setForm((value) => ({ ...value, enabled }))}
               />
             </div>
-            <FormField label="ACS 地址">
+            <FormField label="ACS 地址" htmlFor="tr069-acs-url">
               <Input
+                id="tr069-acs-url"
                 value={form.acsUrl}
                 disabled={!form.enabled}
                 onChange={(event) => setForm((value) => ({ ...value, acsUrl: event.target.value }))}
@@ -824,8 +1005,9 @@ export function Tr069Page() {
               />
             </FormField>
             <div className="grid gap-5 sm:grid-cols-2">
-              <FormField label="ACS 用户名">
+              <FormField label="ACS 用户名" htmlFor="tr069-acs-user">
                 <Input
+                  id="tr069-acs-user"
                   disabled={!form.enabled}
                   value={form.acsUser}
                   onChange={(event) =>
@@ -833,9 +1015,9 @@ export function Tr069Page() {
                   }
                 />
               </FormField>
-              <FormField label="ACS 密码">
-                <Input
-                  type="password"
+              <FormField label="ACS 密码" htmlFor="tr069-acs-pass">
+                <PasswordInput
+                  id="tr069-acs-pass"
                   disabled={!form.enabled}
                   value={form.acsPassword}
                   onChange={(event) =>
@@ -845,9 +1027,10 @@ export function Tr069Page() {
               </FormField>
             </div>
             <div className="grid gap-5 sm:grid-cols-2">
-              <FormField label="定期上报">
+              <FormField label="定期上报" htmlFor="tr069-inform-enable">
                 <NativeSelectWrap>
                   <Select
+                    id="tr069-inform-enable"
                     disabled={!form.enabled}
                     value={form.informEnabled ? "1" : "0"}
                     onChange={(event) =>
@@ -862,8 +1045,9 @@ export function Tr069Page() {
                   </Select>
                 </NativeSelectWrap>
               </FormField>
-              <FormField label="上报周期（秒）">
+              <FormField label="上报周期（秒）" htmlFor="tr069-inform-interval">
                 <Input
+                  id="tr069-inform-interval"
                   type="number"
                   min="1"
                   disabled={!form.enabled || !form.informEnabled}
@@ -875,8 +1059,8 @@ export function Tr069Page() {
               </FormField>
             </div>
             <div className="rounded-xl border border-border p-4">
-              <div className="mb-4 flex items-center justify-between">
-                <div>
+              <div className="mb-4 flex items-center justify-between gap-4">
+                <div className="min-w-0">
                   <p className="text-sm font-medium">连接请求认证</p>
                   <p className="mt-1 text-xs text-muted-foreground">
                     验证 ACS 主动连接设备时的身份
@@ -885,13 +1069,14 @@ export function Tr069Page() {
                 <Switch
                   label="连接请求认证"
                   checked={form.authEnabled}
-                  disabled={!form.enabled}
+                  disabled={!form.enabled || loading}
                   onCheckedChange={(authEnabled) => setForm((value) => ({ ...value, authEnabled }))}
                 />
               </div>
               <div className="grid gap-5 sm:grid-cols-2">
-                <FormField label="CPE 用户名">
+                <FormField label="CPE 用户名" htmlFor="tr069-cpe-user">
                   <Input
+                    id="tr069-cpe-user"
                     disabled={!form.enabled || !form.authEnabled}
                     value={form.cpeUser}
                     onChange={(event) =>
@@ -899,9 +1084,9 @@ export function Tr069Page() {
                     }
                   />
                 </FormField>
-                <FormField label="CPE 密码">
-                  <Input
-                    type="password"
+                <FormField label="CPE 密码" htmlFor="tr069-cpe-pass">
+                  <PasswordInput
+                    id="tr069-cpe-pass"
                     disabled={!form.enabled || !form.authEnabled}
                     value={form.cpePassword}
                     onChange={(event) =>
@@ -933,12 +1118,14 @@ const commonAtCommands = [
 ];
 
 export function AtCommandPage() {
+  const factorySession = useDeviceStore((state) => state.factorySession);
   const [command, setCommand] = useState("");
   const [result, setResult] = useState("");
   const [loading, setLoading] = useState(false);
 
   async function execute(event: React.FormEvent) {
     event.preventDefault();
+    if (!factorySession) return;
     if (!/^AT/i.test(command.trim())) {
       toast.error("AT 命令必须以 AT 开头");
       return;
@@ -950,13 +1137,24 @@ export function AtCommandPage() {
         goformId: "EXECUTE_AT_COMMAND",
       });
       setResult(
-        (current) => `${current}${current ? "\n\n" : ""}> ${command}\n${response.result || ""}`,
+        (current) =>
+          `${current}${current ? "\n\n" : ""}> ${command.trim()}\n${response.result || ""}`,
       );
       toast.success("AT 命令执行完成");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "执行失败");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleCopy() {
+    if (!result) return;
+    const copied = await copyText(result);
+    if (copied) {
+      toast.success("已复制命令输出");
+    } else {
+      toast.error("复制失败，请手动选择文本复制");
     }
   }
 
@@ -968,62 +1166,69 @@ export function AtCommandPage() {
         description="向蜂窝模块发送 AT 指令，用于读取状态与高级诊断。"
         actions={<Badge variant="warning">调试工具</Badge>}
       />
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <SettingsCard title="命令终端" description="命令会直接交给设备蜂窝模块" loading={loading}>
-          <form onSubmit={execute} className="flex gap-2">
-            <Input
-              value={command}
-              onChange={(event) => setCommand(event.target.value)}
-              className="font-mono"
-              placeholder="AT+CSQ"
-            />
-            <Button type="submit" loading={loading}>
-              <TerminalSquare />
-              执行
-            </Button>
-          </form>
-          <div className="relative mt-5">
-            <Textarea
-              value={result}
-              readOnly
-              className="min-h-[340px] bg-slate-950 font-mono text-xs leading-6 text-emerald-300"
-              placeholder="命令回复会显示在这里…"
-            />
-            {result ? (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="absolute right-2 top-2 text-slate-300 hover:bg-white/10 hover:text-white"
-                onClick={() => navigator.clipboard.writeText(result)}
-                aria-label="复制命令结果"
-              >
-                <Copy />
+      <CellLockCard />
+      {factorySession ? (
+        <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+          <SettingsCard title="命令终端" description="命令会直接交给设备蜂窝模块" loading={loading}>
+            <form onSubmit={execute} className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <Input
+                aria-label="AT 命令输入"
+                value={command}
+                onChange={(event) => setCommand(event.target.value)}
+                className="min-w-0 flex-1 font-mono"
+                placeholder="AT+CSQ"
+              />
+              <Button type="submit" loading={loading}>
+                <TerminalSquare />
+                执行
               </Button>
-            ) : null}
-          </div>
-        </SettingsCard>
-        <SettingsCard title="常用命令" description="点击即可填入终端">
-          <div className="space-y-2">
-            {commonAtCommands.map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                onClick={() => setCommand(value)}
-                className="flex w-full items-center justify-between rounded-xl border border-border bg-background/50 px-3 py-3 text-left transition hover:border-primary/30 hover:bg-primary/5"
-              >
-                <div>
-                  <p className="font-mono text-xs font-semibold">{value}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">{label}</p>
-                </div>
-                <Code2 className="size-4 text-muted-foreground" />
-              </button>
-            ))}
-          </div>
-          <div className="mt-5 rounded-xl border border-amber-500/20 bg-amber-500/8 p-4 text-xs leading-5 text-amber-800 dark:text-amber-200">
-            写入型或复位型命令可能改变模块配置。不了解命令含义时，请勿执行。
-          </div>
-        </SettingsCard>
-      </div>
+            </form>
+            <div className="relative mt-5">
+              <Textarea
+                aria-label="AT 命令输出日志"
+                value={result}
+                readOnly
+                className="min-h-[340px] bg-slate-950 font-mono text-sm leading-6 text-emerald-300 sm:text-xs"
+                placeholder="命令回复会显示在这里…"
+              />
+              {result ? (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="absolute right-2 top-2 text-slate-300 hover:bg-white/10 hover:text-white"
+                  onClick={handleCopy}
+                  aria-label="复制命令结果"
+                >
+                  <Copy />
+                </Button>
+              ) : null}
+            </div>
+          </SettingsCard>
+          <SettingsCard title="常用命令" description="点击即可填入终端">
+            <div className="space-y-2">
+              {commonAtCommands.map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setCommand(value)}
+                  className="flex w-full items-center justify-between rounded-xl border border-border bg-background/50 px-3 py-3 text-left transition hover:border-primary/30 hover:bg-primary/5"
+                >
+                  <div className="min-w-0">
+                    <p className="font-mono text-xs font-semibold">{value}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{label}</p>
+                  </div>
+                  <Code2 className="size-4 shrink-0 text-muted-foreground" />
+                </button>
+              ))}
+            </div>
+            <div className="mt-5 rounded-xl border border-amber-500/20 bg-amber-500/8 p-4 text-xs leading-5 text-amber-800 dark:text-amber-200">
+              写入型或复位型命令可能改变模块配置。不了解命令含义时，请勿执行。
+            </div>
+          </SettingsCard>
+        </div>
+      ) : (
+        <SettingsCard title="AT 命令终端">使用工厂账号登录后可执行自定义 AT 命令。</SettingsCard>
+      )}
     </div>
   );
 }
@@ -1064,8 +1269,19 @@ const TIME_ZONES = [
   ["<+13>-13_0", "(GMT+13:00) 努库阿洛法"],
 ] as const;
 
+function pad2(value: string | number | undefined, fallback = "00") {
+  const num = Number.parseInt(String(value ?? ""), 10);
+  if (Number.isNaN(num)) return fallback;
+  return String(num).padStart(2, "0");
+}
+
+function formatDateTimeInput(date: Date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
 interface DeviceForm {
   fastBoot: boolean;
+  needSimPin: boolean;
   mac: string;
   imei: string;
   timeMode: "auto" | "manual";
@@ -1076,25 +1292,25 @@ interface DeviceForm {
   server3: string;
   timezone: string;
   daylight: string;
-  passwords: Record<string, string>;
 }
 
 export function DeviceSettingsPage() {
+  const factorySession = useDeviceStore((state) => state.factorySession);
   const info = useDeviceStore((state) => state.snapshot.info);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<DeviceForm>({
     fastBoot: false,
+    needSimPin: false,
     mac: "",
     imei: info.imei || "",
     timeMode: "auto",
     currentTime: "",
-    manualTime: "",
+    manualTime: formatDateTimeInput(new Date()),
     server1: "",
     server2: "",
     server3: "",
     timezone: "CST-8_0",
     daylight: "0",
-    passwords: {},
   });
   const confirm = useConfirm();
 
@@ -1102,50 +1318,66 @@ export function DeviceSettingsPage() {
     if (info.imei) setForm((value) => ({ ...value, imei: info.imei }));
   }, [info.imei]);
 
-  useEffect(() => {
-    async function load() {
-      try {
-        const [time, power, passwords] = await Promise.all([
-          getValues([
-            "sntp_year",
-            "sntp_month",
-            "sntp_day",
-            "sntp_hour",
-            "sntp_minute",
-            "sntp_second",
-            "sntp_time_set_mode",
-            "sntp_server0",
-            "sntp_server1",
-            "sntp_server2",
-            "sntp_timezone",
-            "sntp_timezone_index",
-            "sntp_dst_enable",
-          ]),
-          getValues(["mgmt_quicken_power_on", "need_hard_reboot", "need_sim_pin"]),
-          getValues(["current_Password", "admin_Password", "root_Password"]),
-        ]);
-        const currentTime = `${time.sntp_year}-${time.sntp_month}-${time.sntp_day}T${time.sntp_hour}:${time.sntp_minute}:${time.sntp_second}`;
-        setForm((value) => ({
-          ...value,
-          fastBoot: power.mgmt_quicken_power_on === "1",
-          timeMode: time.sntp_time_set_mode === "manual" ? "manual" : "auto",
-          currentTime: currentTime.replace("T", " "),
-          manualTime: currentTime,
-          server1: time.sntp_server0,
-          server2: time.sntp_server1,
-          server3: time.sntp_server2,
-          timezone: `${time.sntp_timezone}_${time.sntp_timezone_index}`,
-          daylight: time.sntp_dst_enable || "0",
-          passwords,
-        }));
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "设备设置读取失败");
-      } finally {
-        setLoading(false);
-      }
+  const loadDeviceState = useCallback(async () => {
+    try {
+      const [time, power, netMac] = await Promise.all([
+        getValues([
+          "sntp_year",
+          "sntp_month",
+          "sntp_day",
+          "sntp_hour",
+          "sntp_minute",
+          "sntp_second",
+          "sntp_time_set_mode",
+          "sntp_server0",
+          "sntp_server1",
+          "sntp_server2",
+          "sntp_timezone",
+          "sntp_timezone_index",
+          "sntp_dst_enable",
+        ]),
+        getValues([
+          "mgmt_quicken_power_on",
+          "need_hard_reboot",
+          "need_sim_pin",
+          "usb_net_mac_addr",
+        ]),
+        getApi("cmd=usb_net_mac_addr", true).catch(() => ({}) as Record<string, string>),
+      ]);
+
+      const validYear = /^\d{4}$/.test(String(time.sntp_year || ""));
+      const currentTime = validYear
+        ? `${time.sntp_year}-${pad2(time.sntp_month, "01")}-${pad2(time.sntp_day, "01")}T${pad2(time.sntp_hour)}:${pad2(time.sntp_minute)}:${pad2(time.sntp_second)}`
+        : "";
+      const tzValue =
+        time.sntp_timezone && time.sntp_timezone_index !== undefined
+          ? `${time.sntp_timezone}_${time.sntp_timezone_index}`
+          : "CST-8_0";
+
+      setForm((value) => ({
+        ...value,
+        fastBoot: power.mgmt_quicken_power_on === "1",
+        needSimPin: power.need_sim_pin === "yes",
+        mac: power.usb_net_mac_addr || netMac.usb_net_mac_addr || value.mac,
+        timeMode: time.sntp_time_set_mode === "manual" ? "manual" : "auto",
+        currentTime: currentTime ? currentTime.replace("T", " ") : "暂不可用",
+        manualTime: currentTime || value.manualTime,
+        server1: time.sntp_server0 || "",
+        server2: time.sntp_server1 || "",
+        server3: time.sntp_server2 || "",
+        timezone: tzValue,
+        daylight: time.sntp_dst_enable || "0",
+      }));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "设备设置读取失败");
+    } finally {
+      setLoading(false);
     }
-    void load();
   }, []);
+
+  useEffect(() => {
+    void loadDeviceState();
+  }, [loadDeviceState]);
 
   async function command(
     goformId: string,
@@ -1165,14 +1397,20 @@ export function DeviceSettingsPage() {
       return;
     setLoading(true);
     try {
-      await deviceAction(postApi({ goformId, ...extra }), `${title}请求已发送`);
+      await submitDevice(postApi({ goformId, ...extra }), `${title}请求已发送`, {
+        allowProcessing: true,
+      });
       if (goformId === "SET_DEVICE_MODE") {
         const reboot = await confirm({
           title: "现在重启设备？",
           description: "ADB 模式需要重启后才能完全生效。",
           confirmLabel: "立即重启",
         });
-        if (reboot) await deviceAction(postApi({ goformId: "REBOOT_DEVICE" }), "设备正在重启");
+        if (reboot) {
+          await submitDevice(postApi({ goformId: "REBOOT_DEVICE" }), "设备正在重启", {
+            allowProcessing: true,
+          });
+        }
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "操作失败");
@@ -1182,10 +1420,14 @@ export function DeviceSettingsPage() {
   }
 
   async function toggleFastBoot(enabled: boolean) {
+    if (form.needSimPin) {
+      toast.error("已启用 SIM 卡 PIN 锁，无法切换快速开机");
+      return;
+    }
     setForm((value) => ({ ...value, fastBoot: enabled }));
     setLoading(true);
     try {
-      await deviceAction(
+      await submitDevice(
         postApi({
           goformId: "MGMT_CONTROL_POWER_ON_SPEED",
           mgmt_quicken_power_on: enabled ? "1" : "0",
@@ -1200,7 +1442,13 @@ export function DeviceSettingsPage() {
     }
   }
 
-  async function updateMac() {
+  async function updateMac(event: React.FormEvent) {
+    event.preventDefault();
+    const macValue = form.mac.trim().toUpperCase();
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(macValue)) {
+      toast.error("MAC 地址格式应为 00:11:22:33:44:55");
+      return;
+    }
     if (
       !(await confirm({
         title: "修改 USB 网卡 MAC？",
@@ -1211,10 +1459,12 @@ export function DeviceSettingsPage() {
       return;
     setLoading(true);
     try {
-      await deviceAction(
-        postApi({ goformId: "SET_USB_MAC_ADDRESS", mac: form.mac }),
+      await submitDevice(
+        postApi({ goformId: "SET_USB_MAC_ADDRESS", mac: macValue }),
         "USB 网卡 MAC 修改请求已发送",
+        { allowProcessing: true },
       );
+      setForm((prev) => ({ ...prev, mac: macValue }));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "修改失败");
     } finally {
@@ -1222,8 +1472,10 @@ export function DeviceSettingsPage() {
     }
   }
 
-  async function updateImei() {
-    if (!/^\d{15}$/.test(form.imei)) {
+  async function updateImei(event: React.FormEvent) {
+    event.preventDefault();
+    if (!factorySession) return;
+    if (!/^\d{15}$/.test(form.imei.trim())) {
       toast.error("IMEI 必须为 15 位数字");
       return;
     }
@@ -1238,9 +1490,10 @@ export function DeviceSettingsPage() {
       return;
     setLoading(true);
     try {
-      await deviceAction(
-        postApi({ goformId: "SET_IMEI_NUM", imei: form.imei }),
+      await submitDevice(
+        postApi({ goformId: "SET_IMEI_NUM", imei: form.imei.trim() }),
         "IMEI 修改请求已发送",
+        { allowProcessing: true },
       );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "修改失败");
@@ -1251,36 +1504,46 @@ export function DeviceSettingsPage() {
 
   async function saveTime(event: React.FormEvent) {
     event.preventDefault();
-    const [timezone, timezoneIndex = "0"] = form.timezone.split("_");
-    const date = new Date(form.manualTime);
-    if (form.timeMode === "manual" && Number.isNaN(date.getTime())) {
+    const lastUnderscore = form.timezone.lastIndexOf("_");
+    const timezone = lastUnderscore > 0 ? form.timezone.slice(0, lastUnderscore) : form.timezone;
+    const timezoneIndex = lastUnderscore > 0 ? form.timezone.slice(lastUnderscore + 1) : "0";
+
+    const parsedManual = new Date(form.manualTime);
+    if (form.timeMode === "manual" && Number.isNaN(parsedManual.getTime())) {
       toast.error("请选择有效的手动时间");
       return;
     }
+    const effectiveDate = Number.isNaN(parsedManual.getTime()) ? new Date() : parsedManual;
+
     setLoading(true);
     try {
-      await deviceAction(
+      await submitDevice(
         postApi({
           goformId: "SNTP",
           manualsettime: form.timeMode,
-          sntp_server1_ip: form.server1,
-          sntp_server2_ip: form.server2,
-          sntp_server3_ip: form.server3,
+          sntp_server1_ip: form.server1.trim(),
+          sntp_server2_ip: form.server2.trim(),
+          sntp_server3_ip: form.server3.trim(),
           sntp_other_server0: "",
           sntp_other_server1: "",
           sntp_other_server2: "",
           timezone,
           sntp_timezone_index: timezoneIndex,
           DaylightEnabled: form.daylight,
-          time_year: date.getFullYear(),
-          time_month: String(date.getMonth() + 1).padStart(2, "0"),
-          time_day: String(date.getDate()).padStart(2, "0"),
-          time_hour: String(date.getHours()).padStart(2, "0"),
-          time_minute: String(date.getMinutes()).padStart(2, "0"),
-          sntp_second: String(date.getSeconds()).padStart(2, "0"),
+          time_year: String(effectiveDate.getFullYear()),
+          time_month: pad2(effectiveDate.getMonth() + 1),
+          time_day: pad2(effectiveDate.getDate()),
+          time_hour: pad2(effectiveDate.getHours()),
+          time_minute: pad2(effectiveDate.getMinutes()),
+          sntp_second: pad2(effectiveDate.getSeconds()),
         }),
         "设备时间设置已保存",
+        { allowProcessing: form.timeMode === "auto" },
       );
+      if (form.timeMode === "manual") {
+        await postApi({ goformId: "SNTP_Getdatastatic" }).catch(() => undefined);
+      }
+      await loadDeviceState();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "时间设置失败");
     } finally {
@@ -1288,10 +1551,11 @@ export function DeviceSettingsPage() {
     }
   }
 
-  const passwordEntries = useMemo(
-    () => Object.entries(form.passwords).filter(([, value]) => value),
-    [form.passwords],
-  );
+  const timezoneOptions = useMemo(() => {
+    const exists = TIME_ZONES.some(([value]) => value === form.timezone);
+    if (exists || !form.timezone) return TIME_ZONES;
+    return [...TIME_ZONES, [form.timezone, `当前时区 (${form.timezone})`] as const];
+  }, [form.timezone]);
 
   return (
     <div className="space-y-6">
@@ -1307,6 +1571,7 @@ export function DeviceSettingsPage() {
           <div className="grid gap-3 sm:grid-cols-2">
             <Button
               variant="outline"
+              disabled={loading}
               className="h-auto justify-start p-4"
               onClick={() =>
                 command(
@@ -1328,6 +1593,7 @@ export function DeviceSettingsPage() {
             </Button>
             <Button
               variant="outline"
+              disabled={loading}
               className="h-auto justify-start p-4"
               onClick={() =>
                 command(
@@ -1349,6 +1615,7 @@ export function DeviceSettingsPage() {
             </Button>
             <Button
               variant="outline"
+              disabled={loading}
               className="h-auto justify-start p-4"
               onClick={() =>
                 command("REBOOT_DEVICE", "重启设备", "设备会短暂离线并重新建立网络连接。")
@@ -1359,6 +1626,7 @@ export function DeviceSettingsPage() {
             </Button>
             <Button
               variant="outline"
+              disabled={loading}
               className="h-auto justify-start p-4"
               onClick={() =>
                 command("TURN_OFF_DEVICE", "关闭设备", "关闭后需要通过物理按键重新开机。")
@@ -1368,15 +1636,17 @@ export function DeviceSettingsPage() {
               <span>关闭设备</span>
             </Button>
           </div>
-          <div className="mt-4 flex items-center justify-between rounded-xl border border-border bg-background/55 p-4">
-            <div>
+          <div className="mt-4 flex items-center justify-between gap-4 rounded-xl border border-border bg-background/55 p-4">
+            <div className="min-w-0">
               <p className="text-sm font-medium">快速开机</p>
-              <p className="mt-1 text-xs text-muted-foreground">缩短设备冷启动时间</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {form.needSimPin ? "已启用 SIM 卡 PIN 锁，无法使用快速开机" : "缩短设备冷启动时间"}
+              </p>
             </div>
             <Switch
               label="切换快速开机"
               checked={form.fastBoot}
-              disabled={loading}
+              disabled={loading || form.needSimPin}
               onCheckedChange={toggleFastBoot}
             />
           </div>
@@ -1391,6 +1661,7 @@ export function DeviceSettingsPage() {
             <Button
               variant="destructive"
               size="sm"
+              disabled={loading}
               className="mt-3"
               onClick={() =>
                 command(
@@ -1413,53 +1684,46 @@ export function DeviceSettingsPage() {
           loading={loading}
         >
           <div className="grid gap-5">
-            <FormField label="USB 虚拟网卡 MAC 地址">
-              <div className="flex gap-2">
-                <Input
-                  value={form.mac}
-                  onChange={(event) => setForm((value) => ({ ...value, mac: event.target.value }))}
-                  placeholder="00:11:22:33:44:55"
-                  className="font-mono"
-                />
-                <Button variant="outline" onClick={updateMac}>
-                  <Usb />
-                  应用
-                </Button>
-              </div>
-            </FormField>
-            <FormField label="设备 IMEI">
-              <div className="flex gap-2">
-                <Input
-                  value={form.imei}
-                  maxLength={15}
-                  onChange={(event) => setForm((value) => ({ ...value, imei: event.target.value }))}
-                  className="font-mono"
-                />
-                <Button variant="outline" onClick={updateImei}>
-                  <Cpu />
-                  应用
-                </Button>
-              </div>
-            </FormField>
-            {passwordEntries.length ? (
-              <details className="rounded-xl border border-border bg-muted/25 p-4">
-                <summary className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-                  <KeyRound className="size-4 text-primary" />
-                  查看设备报告的可能密码
-                </summary>
-                <div className="mt-4 grid gap-2">
-                  {passwordEntries.map(([key, value]) => (
-                    <div
-                      key={key}
-                      className="flex items-center justify-between rounded-lg bg-background px-3 py-2"
-                    >
-                      <span className="text-xs text-muted-foreground">{key}</span>
-                      <code className="text-xs">{value}</code>
-                    </div>
-                  ))}
+            <form onSubmit={updateMac}>
+              <FormField label="USB 虚拟网卡 MAC 地址" htmlFor="device-usb-mac">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <Input
+                    id="device-usb-mac"
+                    value={form.mac}
+                    onChange={(event) =>
+                      setForm((value) => ({ ...value, mac: event.target.value }))
+                    }
+                    placeholder="00:11:22:33:44:55"
+                    className="min-w-0 flex-1 font-mono"
+                  />
+                  <Button type="submit" variant="outline" disabled={loading}>
+                    <Usb />
+                    应用
+                  </Button>
                 </div>
-              </details>
-            ) : null}
+              </FormField>
+            </form>
+            {factorySession && (
+              <form onSubmit={updateImei}>
+                <FormField label="设备 IMEI" htmlFor="device-imei">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <Input
+                      id="device-imei"
+                      value={form.imei}
+                      maxLength={15}
+                      onChange={(event) =>
+                        setForm((value) => ({ ...value, imei: event.target.value }))
+                      }
+                      className="min-w-0 flex-1 font-mono"
+                    />
+                    <Button type="submit" variant="outline" disabled={loading}>
+                      <Cpu />
+                      应用
+                    </Button>
+                  </div>
+                </FormField>
+              </form>
+            )}
           </div>
         </SettingsCard>
       </div>
@@ -1478,9 +1742,10 @@ export function DeviceSettingsPage() {
           loading={loading}
         >
           <form onSubmit={saveTime} className="grid gap-5">
-            <FormField label="时间设置模式">
+            <FormField label="时间设置模式" htmlFor="time-set-mode">
               <NativeSelectWrap>
                 <Select
+                  id="time-set-mode"
                   value={form.timeMode}
                   onChange={(event) =>
                     setForm((value) => ({
@@ -1498,8 +1763,9 @@ export function DeviceSettingsPage() {
               <>
                 <div className="grid gap-5 sm:grid-cols-3">
                   {(["server1", "server2", "server3"] as const).map((key, index) => (
-                    <FormField key={key} label={`SNTP 服务器 ${index + 1}`}>
+                    <FormField key={key} label={`SNTP 服务器 ${index + 1}`} htmlFor={`sntp-${key}`}>
                       <Input
+                        id={`sntp-${key}`}
                         value={form[key]}
                         onChange={(event) =>
                           setForm((value) => ({ ...value, [key]: event.target.value }))
@@ -1509,15 +1775,16 @@ export function DeviceSettingsPage() {
                   ))}
                 </div>
                 <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_180px]">
-                  <FormField label="时区">
+                  <FormField label="时区" htmlFor="sntp-timezone">
                     <NativeSelectWrap>
                       <Select
+                        id="sntp-timezone"
                         value={form.timezone}
                         onChange={(event) =>
                           setForm((value) => ({ ...value, timezone: event.target.value }))
                         }
                       >
-                        {TIME_ZONES.map(([value, label]) => (
+                        {timezoneOptions.map(([value, label]) => (
                           <option key={value} value={value}>
                             {label}
                           </option>
@@ -1525,9 +1792,10 @@ export function DeviceSettingsPage() {
                       </Select>
                     </NativeSelectWrap>
                   </FormField>
-                  <FormField label="夏时制">
+                  <FormField label="夏时制" htmlFor="sntp-daylight">
                     <NativeSelectWrap>
                       <Select
+                        id="sntp-daylight"
                         value={form.daylight}
                         onChange={(event) =>
                           setForm((value) => ({ ...value, daylight: event.target.value }))
@@ -1541,8 +1809,9 @@ export function DeviceSettingsPage() {
                 </div>
               </>
             ) : (
-              <FormField label="手动时间">
+              <FormField label="手动时间" htmlFor="sntp-manual-time">
                 <Input
+                  id="sntp-manual-time"
                   type="datetime-local"
                   step="1"
                   value={form.manualTime}

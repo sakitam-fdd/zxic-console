@@ -1,15 +1,17 @@
 export type DeviceRecord = Record<string, string>;
 
-export interface ClientDevice extends DeviceRecord {
+export interface ClientDevice {
   dev_type: string;
   mac_addr: string;
   hostname: string;
   ip_addr: string;
-  duration: string;
-  rx: string;
-  tx: string;
-  timestamp: string;
-  ip_type: string;
+  duration?: string;
+  connect_time?: string;
+  rx?: string;
+  tx?: string;
+  timestamp?: string;
+  ip_type?: string;
+  [key: string]: string | undefined;
 }
 
 export interface SmsMessage extends DeviceRecord {
@@ -43,6 +45,7 @@ export interface ServerConfig {
   Version?: string;
   is_r186x?: boolean;
   DarkMode?: boolean;
+  update_type?: string;
 }
 
 export interface DeviceCapabilities {
@@ -52,6 +55,7 @@ export interface DeviceCapabilities {
   bandSelect: boolean;
   dnsManual: boolean;
   imei: boolean;
+  phonebook: boolean;
 }
 
 export type AuthStatus = "checking" | "authenticated" | "anonymous";

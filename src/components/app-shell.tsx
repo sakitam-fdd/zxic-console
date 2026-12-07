@@ -75,6 +75,7 @@ function SidebarNavigation({
               <NavLink
                 key={item.path}
                 to={item.path}
+                end={item.path === "/advanced"}
                 onClick={onNavigate}
                 title={compact ? item.title : undefined}
                 className={({ isActive }) =>
@@ -214,7 +215,7 @@ export function AppShell() {
         />
         <DialogPanel
           transition
-          className="fixed inset-y-0 left-0 flex w-[290px] flex-col border-r border-sidebar-border bg-sidebar shadow-2xl transition duration-200 data-closed:-translate-x-full"
+          className="fixed inset-y-0 left-0 flex w-[min(290px,85vw)] flex-col border-r border-sidebar-border bg-sidebar pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] shadow-2xl transition duration-200 data-closed:-translate-x-full"
         >
           <div className="flex h-[72px] items-center justify-between px-4">
             <DialogTitle as="div">
@@ -234,7 +235,7 @@ export function AppShell() {
       </Dialog>
 
       <div className="min-w-0">
-        <header className="sticky top-0 z-40 flex h-[72px] items-center gap-3 border-b border-border/75 bg-background/80 px-4 backdrop-blur-xl sm:px-6">
+        <header className="sticky top-0 z-40 flex min-h-[72px] items-center gap-3 border-b border-border/75 bg-background/80 px-4 pt-[env(safe-area-inset-top)] backdrop-blur-xl sm:px-6">
           <Button
             variant="ghost"
             size="icon"
@@ -286,7 +287,7 @@ export function AppShell() {
           />
         </header>
 
-        <main className="mx-auto w-full max-w-[1600px] p-4 sm:p-6 lg:p-8">
+        <main className="mx-auto w-full max-w-[1600px] p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-6 lg:p-8">
           <Outlet />
         </main>
       </div>

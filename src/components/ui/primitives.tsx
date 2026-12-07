@@ -1,10 +1,10 @@
 import { Switch as HeadlessSwitch, Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react";
 import { cva, type VariantProps } from "class-variance-authority";
-import { Check, ChevronDown, LoaderCircle } from "lucide-react";
-import type * as React from "react";
+import { Check, ChevronDown, Eye, EyeOff, LoaderCircle } from "lucide-react";
+import { Fragment, type ReactNode, useState } from "react";
 import { cn } from "@/lib/utils";
 
-const buttonVariants = cva(
+export const buttonVariants = cva(
   "inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-all focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4",
   {
     variants: {
@@ -20,10 +20,10 @@ const buttonVariants = cva(
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-9 px-4 py-2",
-        sm: "h-8 rounded-md px-3 text-xs",
+        default: "h-10 px-4 py-2",
+        sm: "h-9 sm:h-8 rounded-md px-3 text-xs",
         lg: "h-11 rounded-xl px-6",
-        icon: "size-9",
+        icon: "size-10 sm:size-9",
       },
     },
     defaultVariants: {
@@ -34,7 +34,7 @@ const buttonVariants = cva(
 );
 
 export interface ButtonProps
-  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
+  extends React.ComponentProps<"button">,
     VariantProps<typeof buttonVariants> {
   loading?: boolean;
 }
@@ -96,7 +96,7 @@ export function CardFooter({ className, ...props }: React.HTMLAttributes<HTMLDiv
 }
 
 const badgeVariants = cva(
-  "inline-flex w-fit items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium",
+  "inline-flex w-fit shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium",
   {
     variants: {
       variant: {
@@ -120,16 +120,48 @@ export function Badge({
   return <span className={cn(badgeVariants({ variant }), className)} {...props} />;
 }
 
-export function Input({ className, type, ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
+export function Input({ className, type, ...props }: React.ComponentProps<"input">) {
   return (
     <input
       type={type}
       className={cn(
-        "flex h-10 w-full rounded-lg border border-input bg-background/70 px-3 py-2 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus:border-primary/50 focus:ring-2 focus:ring-primary/12 disabled:cursor-not-allowed disabled:opacity-55",
+        "flex h-10 w-full rounded-lg border border-input bg-background/70 px-3 py-2 text-base shadow-xs transition-colors placeholder:text-muted-foreground focus:border-primary/50 focus:ring-2 focus:ring-primary/12 disabled:cursor-not-allowed disabled:opacity-55 sm:text-sm",
         className,
       )}
       {...props}
     />
+  );
+}
+
+export function PasswordInput({
+  className,
+  leftIcon,
+  ...props
+}: Omit<React.InputHTMLAttributes<HTMLInputElement>, "type"> & {
+  leftIcon?: ReactNode;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="relative h-fit w-full min-w-0">
+      {leftIcon ? (
+        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">
+          {leftIcon}
+        </span>
+      ) : null}
+      <Input
+        type={visible ? "text" : "password"}
+        className={cn("pr-11", leftIcon && "pl-10", className)}
+        {...props}
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((current) => !current)}
+        className="absolute right-1 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+        aria-label={visible ? "隐藏密码" : "显示密码"}
+      >
+        {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+      </button>
+    </div>
   );
 }
 
@@ -140,7 +172,7 @@ export function Textarea({
   return (
     <textarea
       className={cn(
-        "flex min-h-24 w-full resize-y rounded-lg border border-input bg-background/70 px-3 py-2 text-sm shadow-xs placeholder:text-muted-foreground focus:border-primary/50 focus:ring-2 focus:ring-primary/12 disabled:cursor-not-allowed disabled:opacity-55",
+        "flex min-h-24 w-full resize-y rounded-lg border border-input bg-background/70 px-3 py-2 text-base shadow-xs placeholder:text-muted-foreground focus:border-primary/50 focus:ring-2 focus:ring-primary/12 disabled:cursor-not-allowed disabled:opacity-55 sm:text-sm",
         className,
       )}
       {...props}
@@ -156,7 +188,7 @@ export function Select({
   return (
     <select
       className={cn(
-        "flex h-10 w-full appearance-none rounded-lg border border-input bg-background/70 px-3 py-2 pr-9 text-sm shadow-xs focus:border-primary/50 focus:ring-2 focus:ring-primary/12 disabled:cursor-not-allowed disabled:opacity-55",
+        "flex h-10 w-full appearance-none rounded-lg border border-input bg-background/70 px-3 py-2 pr-9 text-base shadow-xs focus:border-primary/50 focus:ring-2 focus:ring-primary/12 disabled:cursor-not-allowed disabled:opacity-55 sm:text-sm",
         className,
       )}
       {...props}
@@ -184,7 +216,7 @@ export function Switch({
       disabled={disabled}
       aria-label={label}
       className={cn(
-        "group relative inline-flex h-6 w-11 shrink-0 rounded-full border border-transparent bg-input transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50",
+        "group relative inline-flex h-6 w-11 shrink-0 rounded-full border border-transparent bg-input transition-colors after:absolute after:-inset-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50",
         checked && "bg-primary",
       )}
     >
@@ -226,7 +258,7 @@ export function FormField({
   className?: string;
 }) {
   return (
-    <div className={cn("grid gap-2", className)}>
+    <div className={cn("flex min-w-0 flex-col gap-2", className)}>
       {htmlFor ? (
         <label htmlFor={htmlFor} className="text-sm font-medium leading-none">
           {label}
@@ -258,7 +290,7 @@ export function MenuDropdown({
 }) {
   return (
     <Menu as="div" className="relative">
-      <MenuButton as="div">{trigger}</MenuButton>
+      <MenuButton as={Fragment}>{trigger}</MenuButton>
       <MenuItems
         anchor={align === "right" ? "bottom end" : "bottom start"}
         transition
@@ -270,7 +302,7 @@ export function MenuDropdown({
               type="button"
               onClick={item.onClick}
               className={cn(
-                "group flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm data-focus:bg-accent data-focus:text-accent-foreground",
+                "group flex w-full items-center gap-2 rounded-lg px-2.5 py-2.5 text-left text-sm data-focus:bg-accent data-focus:text-accent-foreground sm:py-2",
                 item.destructive && "text-destructive",
               )}
             >
@@ -284,9 +316,15 @@ export function MenuDropdown({
   );
 }
 
-export function NativeSelectWrap({ children }: { children: React.ReactNode }) {
+export function NativeSelectWrap({
+  children,
+  className,
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
   return (
-    <div className="relative">
+    <div className={cn("relative h-fit w-full min-w-0", className)}>
       {children}
       <ChevronDown className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
     </div>
@@ -307,7 +345,7 @@ export function CheckOption({
   return (
     <label
       className={cn(
-        "flex items-center gap-2 rounded-lg border border-border bg-background/50 px-3 py-2.5 text-sm transition-colors hover:border-primary/30",
+        "flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background/50 px-3 py-2.5 text-sm transition-colors hover:border-primary/30",
         checked && "border-primary/35 bg-primary/8",
         disabled && "cursor-not-allowed opacity-45",
       )}
@@ -321,7 +359,7 @@ export function CheckOption({
       />
       <span
         className={cn(
-          "flex size-4 items-center justify-center rounded border border-input bg-background text-transparent",
+          "flex size-4 shrink-0 items-center justify-center rounded border border-input bg-background text-transparent",
           checked && "border-primary bg-primary text-primary-foreground",
         )}
       >

@@ -2,18 +2,28 @@ import { KeyRound, Save } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { HelpCard, PageHeader, SettingsCard, SettingsLayout } from "@/components/page";
-import { Button, FormField, Input } from "@/components/ui/primitives";
+import { Button, FormField, PasswordInput } from "@/components/ui/primitives";
 import { submitDevice } from "@/features/device/actions";
 import { changePassword } from "@/features/device/api";
+import { useDeviceStore } from "@/features/device/store";
 
 export default function PasswordPage() {
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState({ current: "", next: "", confirm: "" });
+  const setPasswordChanged = useDeviceStore((state) => state.setPasswordChanged);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (form.current.length < 4 || form.next.length < 4) {
       toast.error("密码至少 4 位");
+      return;
+    }
+    if (form.next.length > 32) {
+      toast.error("新密码最多 32 位");
+      return;
+    }
+    if (form.next === form.current) {
+      toast.error("新密码不能与当前密码相同");
       return;
     }
     if (form.next !== form.confirm) {
@@ -23,6 +33,7 @@ export default function PasswordPage() {
     setLoading(true);
     try {
       await submitDevice(changePassword(form.current, form.next), "登录密码已更新");
+      setPasswordChanged(true);
       setForm({ current: "", next: "", confirm: "" });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "修改失败，请确认当前密码");
@@ -49,9 +60,8 @@ export default function PasswordPage() {
         <SettingsCard title="登录密码" description="提交后立即生效，下次登录使用新密码">
           <form onSubmit={submit} className="grid max-w-lg gap-5">
             <FormField label="当前密码" htmlFor="pwd-current">
-              <Input
+              <PasswordInput
                 id="pwd-current"
-                type="password"
                 autoComplete="current-password"
                 value={form.current}
                 onChange={(event) =>
@@ -60,19 +70,19 @@ export default function PasswordPage() {
               />
             </FormField>
             <FormField label="新密码" htmlFor="pwd-new">
-              <Input
+              <PasswordInput
                 id="pwd-new"
-                type="password"
                 autoComplete="new-password"
+                maxLength={32}
                 value={form.next}
                 onChange={(event) => setForm((value) => ({ ...value, next: event.target.value }))}
               />
             </FormField>
             <FormField label="确认新密码" htmlFor="pwd-confirm">
-              <Input
+              <PasswordInput
                 id="pwd-confirm"
-                type="password"
                 autoComplete="new-password"
+                maxLength={32}
                 value={form.confirm}
                 onChange={(event) =>
                   setForm((value) => ({ ...value, confirm: event.target.value }))
@@ -87,7 +97,7 @@ export default function PasswordPage() {
             </div>
           </form>
         </SettingsCard>
-        <div className="mt-4 flex items-start gap-3 rounded-xl border border-border/70 bg-muted/40 p-4 text-sm text-muted-foreground">
+        <div className="flex items-start gap-3 rounded-xl border border-border/70 bg-muted/40 p-4 text-sm text-muted-foreground">
           <KeyRound className="mt-0.5 size-4 shrink-0 text-primary" />
           <p>设备登录只校验密码，不校验用户名。输入对应密码即可切换普通管理与超管会话。</p>
         </div>

@@ -24,18 +24,23 @@ const defaultCapabilities: DeviceCapabilities = {
   ussd: true,
   vpn: true,
   tr069: true,
-  bandSelect: true,
+  bandSelect: false,
   dnsManual: true,
   imei: true,
+  phonebook: true,
 };
 
 interface DeviceStore {
   authStatus: AuthStatus;
+  factorySession: boolean;
+  setFactorySession: (factorySession: boolean) => void;
+  passwordChanged: boolean;
   config: ServerConfig;
   capabilities: DeviceCapabilities;
   snapshot: DeviceSnapshot;
   polling: boolean;
   setAuthStatus: (status: AuthStatus) => void;
+  setPasswordChanged: (changed: boolean) => void;
   setConfig: (config: ServerConfig) => void;
   setCapabilities: (capabilities: DeviceCapabilities) => void;
   setPolling: (polling: boolean) => void;
@@ -50,11 +55,15 @@ interface DeviceStore {
 
 export const useDeviceStore = create<DeviceStore>((set) => ({
   authStatus: "checking",
+  factorySession: false,
+  setFactorySession: (factorySession) => set({ factorySession }),
+  passwordChanged: true,
   config: {},
   capabilities: defaultCapabilities,
   snapshot: emptySnapshot,
   polling: false,
   setAuthStatus: (authStatus) => set({ authStatus }),
+  setPasswordChanged: (passwordChanged) => set({ passwordChanged }),
   setConfig: (config) => set({ config }),
   setCapabilities: (capabilities) => set({ capabilities }),
   setPolling: (polling) => set({ polling }),
@@ -97,6 +106,8 @@ export const useDeviceStore = create<DeviceStore>((set) => ({
   reset: () =>
     set({
       authStatus: "anonymous",
+      passwordChanged: true,
+      factorySession: false,
       snapshot: emptySnapshot,
       polling: false,
       capabilities: defaultCapabilities,

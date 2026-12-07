@@ -32,13 +32,20 @@ export interface NavigationItem {
   description: string;
   path: string;
   icon: LucideIcon;
-  capability?: "ussd" | "vpn" | "tr069" | "bandSelect";
+  capability?: "ussd" | "vpn" | "tr069" | "bandSelect" | "phonebook";
 }
 
 export interface NavigationGroup {
   label: string;
   items: NavigationItem[];
 }
+
+export const advancedOverview: NavigationItem = {
+  title: "高级设置",
+  description: "设备、SIM 卡与系统管理",
+  path: "/advanced",
+  icon: Settings2,
+};
 
 export const navigation: NavigationGroup[] = [
   {
@@ -56,13 +63,19 @@ export const navigation: NavigationGroup[] = [
     label: "网络",
     items: [
       {
+        title: "首次快速设置",
+        description: "配置蜂窝接入与无线热点",
+        path: "/network/setup",
+        icon: Settings2,
+      },
+      {
         title: "Wi-Fi 设置",
         description: "SSID、安全与接入控制",
         path: "/network/wifi",
         icon: Wifi,
       },
       {
-        title: "流量计划",
+        title: "流量套餐",
         description: "套餐、阈值与用量校准",
         path: "/network/data-plan",
         icon: ChartNoAxesCombined,
@@ -174,6 +187,7 @@ export const navigation: NavigationGroup[] = [
         description: "联系人与短信快捷发送",
         path: "/network/phonebook",
         icon: BookUser,
+        capability: "phonebook",
       },
       {
         title: "外部页面",
@@ -201,8 +215,9 @@ export const navigation: NavigationGroup[] = [
     ],
   },
   {
-    label: "高级",
+    label: "高级设置",
     items: [
+      advancedOverview,
       {
         title: "修改密码",
         description: "设备管理登录密码",
@@ -223,15 +238,20 @@ export const navigation: NavigationGroup[] = [
       },
       {
         title: "蜂窝频段",
-        description: "锁定 4G / 3G 频段",
+        description: "查看驻留频段和设备支持的频段",
         path: "/advanced/bands",
         icon: Signal,
-        capability: "bandSelect",
       },
       {
         title: "系统升级",
         description: "FOTA 检测与自动更新",
         path: "/advanced/fota",
+        icon: HardDrive,
+      },
+      {
+        title: "SD 卡与共享",
+        description: "存储模式与 HTTP 文件共享",
+        path: "/advanced/sd-card",
         icon: HardDrive,
       },
       {
@@ -249,7 +269,7 @@ export const navigation: NavigationGroup[] = [
       },
       {
         title: "AT 命令",
-        description: "调试蜂窝模块",
+        description: "蜂窝小区锁定与模块调试",
         path: "/advanced/at",
         icon: TerminalSquare,
       },
@@ -276,7 +296,8 @@ export function pageForPath(pathname: string) {
   const exact = allNavigation.find((item) => item.path === pathname);
   if (exact) return exact;
   const nested = allNavigation.find(
-    (item) => item.path !== "/" && pathname.startsWith(`${item.path}/`),
+    (item) =>
+      item.path !== "/" && item !== advancedOverview && pathname.startsWith(`${item.path}/`),
   );
   return nested || allNavigation[0];
 }

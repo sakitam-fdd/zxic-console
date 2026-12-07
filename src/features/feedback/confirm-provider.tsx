@@ -1,4 +1,4 @@
-import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from "@headlessui/react";
+import { Description, Dialog, DialogBackdrop, DialogPanel, DialogTitle } from "@headlessui/react";
 import { AlertTriangle } from "lucide-react";
 import { createContext, type ReactNode, useCallback, useContext, useRef, useState } from "react";
 import { Button } from "@/components/ui/primitives";
@@ -41,10 +41,10 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           transition
           className="fixed inset-0 bg-slate-950/55 backdrop-blur-sm transition duration-200 data-closed:opacity-0"
         />
-        <div className="fixed inset-0 flex items-center justify-center overflow-y-auto p-4">
+        <div className="fixed inset-0 flex items-start justify-center overflow-y-auto p-4 sm:items-center">
           <DialogPanel
             transition
-            className="w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-2xl transition duration-200 data-closed:translate-y-3 data-closed:scale-95 data-closed:opacity-0"
+            className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-card p-5 shadow-2xl transition duration-200 data-closed:translate-y-3 data-closed:scale-95 data-closed:opacity-0"
           >
             <div className="flex gap-4">
               <div
@@ -56,14 +56,14 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               >
                 <AlertTriangle className="size-5" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <DialogTitle className="font-semibold">{options?.title}</DialogTitle>
-                <p className="mt-2 text-sm leading-6 text-muted-foreground">
+                <Description className="mt-2 break-words text-sm leading-6 text-muted-foreground">
                   {options?.description}
-                </p>
+                </Description>
               </div>
             </div>
-            <div className="mt-6 flex justify-end gap-2">
+            <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <Button type="button" variant="outline" onClick={() => close(false)}>
                 {options?.cancelLabel || "取消"}
               </Button>

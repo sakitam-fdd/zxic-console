@@ -53,18 +53,34 @@ export function HelpCard({
   children: ReactNode;
 }) {
   return (
-    <details className="group rounded-2xl border border-border/80 bg-card xl:sticky xl:top-24 xl:open:shadow-sm">
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-3 px-5 py-4 font-medium marker:content-none [&::-webkit-details-marker]:hidden xl:cursor-default">
-        <span className="flex size-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
-          <CircleHelp className="size-4" />
-        </span>
-        <span>{title}</span>
-        <span className="ml-auto text-xs text-muted-foreground xl:hidden">展开</span>
-      </summary>
-      <div className="space-y-3 border-t border-border/70 px-5 py-4 text-sm leading-6 text-muted-foreground">
-        {children}
+    <>
+      <details className="group rounded-2xl border border-border/80 bg-card xl:hidden">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-3 px-5 py-4 font-medium marker:content-none [&::-webkit-details-marker]:hidden">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+            <CircleHelp className="size-4" />
+          </span>
+          <span>{title}</span>
+          <span className="ml-auto text-xs text-muted-foreground group-open:hidden">展开</span>
+          <span className="ml-auto hidden text-xs text-muted-foreground group-open:inline">
+            收起
+          </span>
+        </summary>
+        <div className="space-y-3 border-t border-border/70 px-5 py-4 text-sm leading-6 text-muted-foreground">
+          {children}
+        </div>
+      </details>
+      <div className="hidden rounded-2xl border border-border/80 bg-card shadow-sm xl:sticky xl:top-24 xl:block">
+        <div className="flex items-center gap-3 px-5 py-4 font-medium">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+            <CircleHelp className="size-4" />
+          </span>
+          <span>{title}</span>
+        </div>
+        <div className="space-y-3 border-t border-border/70 px-5 py-4 text-sm leading-6 text-muted-foreground">
+          {children}
+        </div>
       </div>
-    </details>
+    </>
   );
 }
 
@@ -90,12 +106,14 @@ export function SettingsCard({
           <div className="h-full w-1/3 animate-[progress_1.1s_ease-in-out_infinite] bg-primary" />
         </div>
       ) : null}
-      <CardHeader className="flex-row items-start justify-between gap-4">
-        <div>
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <CardTitle>{title}</CardTitle>
           {description ? <CardDescription className="mt-1">{description}</CardDescription> : null}
         </div>
-        {actions}
+        {actions ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+        ) : null}
       </CardHeader>
       <CardContent>{children}</CardContent>
     </Card>

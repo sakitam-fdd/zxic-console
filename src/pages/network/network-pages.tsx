@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { EmptyState, HelpCard, PageHeader, SettingsCard, SettingsLayout } from "@/components/page";
@@ -22,11 +22,13 @@ import {
   FormField,
   Input,
   NativeSelectWrap,
+  PasswordInput,
   Progress,
   Select,
   Switch,
   Textarea,
 } from "@/components/ui/primitives";
+import { submitDevice } from "@/features/device/actions";
 import { getApi, getMessages, getValues, postApi } from "@/features/device/api";
 import { useDeviceStore } from "@/features/device/store";
 import type { SmsMessage } from "@/features/device/types";
@@ -35,19 +37,15 @@ import {
   asciiToHex,
   bytesFrom,
   dataLimitValue,
+  decodeMessage,
   formatBytes,
   formatDuration,
-  resultSucceeded,
+  formatSmsDate,
+  getEncodeType,
   sleep,
   smsTime,
+  unmaskPassword,
 } from "@/lib/utils";
-
-async function submitDevice(request: Promise<Record<string, string>>, successMessage: string) {
-  const result = await request;
-  if (!resultSucceeded(result)) throw new Error("设备没有接受此次操作");
-  toast.success(successMessage);
-  return result;
-}
 
 function parseStoredLimit(value?: string) {
   const [amount = "0", factor = "1"] = (value || "").split("_");
@@ -66,6 +64,8 @@ export function DataPlanPage() {
   const network = useDeviceStore((state) => state.snapshot.network);
   const [loading, setLoading] = useState(false);
   const [editingUsed, setEditingUsed] = useState(false);
+  const dirtyRef = useRef(false);
+  const initializedRef = useRef(false);
   const [form, setForm] = useState({
     type: "data",
     packageSize: "0",
@@ -75,26 +75,38 @@ export function DataPlanPage() {
     usedUnit: "GB",
   });
 
-  const usedBytes = Number(network.monthly_tx_bytes || 0) + Number(network.monthly_rx_bytes || 0);
+  const usedBytes = Math.max(
+    0,
+    Number(network.monthly_tx_bytes || 0) +
+      Number(network.monthly_rx_bytes || 0) +
+      Number(network.traffic_alined_delta || 0),
+  );
   const enabled = network.data_volume_limit_switch === "1";
   const stored = parseStoredLimit(network.data_volume_limit_size);
 
+  const patchForm = (updater: (current: typeof form) => typeof form) => {
+    dirtyRef.current = true;
+    setForm(updater);
+  };
+
   useEffect(() => {
     if (!network.data_volume_limit_unit) return;
+    if (dirtyRef.current || editingUsed) return;
     const used =
       network.data_volume_limit_unit === "time"
         ? { amount: (Number(network.monthly_time || 0) / 3600).toFixed(2), unit: "小时" }
         : usedDisplay(usedBytes);
-    setForm((current) => ({
-      ...current,
+    setForm({
       type: network.data_volume_limit_unit,
       packageSize: stored.amount,
       packageUnit: network.data_volume_limit_unit === "time" ? "小时" : stored.unit,
       threshold: network.data_volume_alert_percent || "80",
       used: used.amount,
       usedUnit: used.unit,
-    }));
+    });
+    initializedRef.current = true;
   }, [
+    editingUsed,
     network.data_volume_alert_percent,
     network.data_volume_limit_unit,
     network.monthly_time,
@@ -153,7 +165,7 @@ export function DataPlanPage() {
                 }`
               : form.packageSize,
         }),
-        "流量计划已更新",
+        "流量套餐已更新",
       );
       if (editingUsed) {
         const calibrationData =
@@ -171,6 +183,7 @@ export function DataPlanPage() {
         );
         setEditingUsed(false);
       }
+      dirtyRef.current = false;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "设置失败");
     } finally {
@@ -182,7 +195,7 @@ export function DataPlanPage() {
     <div className="space-y-6">
       <PageHeader
         eyebrow="Data allowance"
-        title="流量计划"
+        title="流量套餐"
         description="设置月度流量或在线时长套餐、用量提醒阈值，并在统计有偏差时进行手动校准。"
         actions={
           <div className="flex items-center gap-3 rounded-full border border-border bg-card px-3 py-1.5">
@@ -208,23 +221,25 @@ export function DataPlanPage() {
                 <Select
                   id="plan-type"
                   value={form.type}
-                  onChange={(event) =>
-                    setForm((value) => ({
+                  onChange={(event) => {
+                    const nextType = event.target.value;
+                    patchForm((value) => ({
                       ...value,
-                      type: event.target.value,
-                      packageUnit: event.target.value === "data" ? "GB" : "小时",
-                      usedUnit: event.target.value === "data" ? "GB" : "小时",
-                    }))
-                  }
+                      type: nextType,
+                      packageSize: nextType === value.type ? value.packageSize : "0",
+                      packageUnit: nextType === "data" ? "GB" : "小时",
+                      usedUnit: nextType === "data" ? "GB" : "小时",
+                    }));
+                  }}
                 >
                   <option value="data">按流量统计</option>
                   <option value="time">按在线时间统计</option>
                 </Select>
               </NativeSelectWrap>
             </FormField>
-            <div className="grid gap-5 sm:grid-cols-2">
+            <div className="grid items-start gap-5 sm:grid-cols-2">
               <FormField label="套餐大小" htmlFor="package-size">
-                <div className="flex gap-2">
+                <div className="grid grid-cols-[minmax(0,1fr)_104px] items-center gap-2">
                   <Input
                     id="package-size"
                     type="number"
@@ -232,16 +247,15 @@ export function DataPlanPage() {
                     step="0.01"
                     value={form.packageSize}
                     onChange={(event) =>
-                      setForm((value) => ({ ...value, packageSize: event.target.value }))
+                      patchForm((value) => ({ ...value, packageSize: event.target.value }))
                     }
                   />
                   <NativeSelectWrap>
                     <Select
                       aria-label="套餐单位"
-                      className="w-28"
                       value={form.packageUnit}
                       onChange={(event) =>
-                        setForm((value) => ({ ...value, packageUnit: event.target.value }))
+                        patchForm((value) => ({ ...value, packageUnit: event.target.value }))
                       }
                     >
                       {form.type === "data" ? (
@@ -262,7 +276,7 @@ export function DataPlanPage() {
                 htmlFor="threshold"
                 description="达到此用量百分比时提醒。"
               >
-                <div className="relative">
+                <div className="relative h-fit">
                   <Input
                     id="threshold"
                     type="number"
@@ -270,7 +284,7 @@ export function DataPlanPage() {
                     max="100"
                     value={form.threshold}
                     onChange={(event) =>
-                      setForm((value) => ({ ...value, threshold: event.target.value }))
+                      patchForm((value) => ({ ...value, threshold: event.target.value }))
                     }
                     className="pr-10"
                   />
@@ -287,7 +301,7 @@ export function DataPlanPage() {
                 editingUsed ? "修改后保存将向设备提交手动校准。" : "点击“校准”可修正设备统计。"
               }
             >
-              <div className="flex gap-2">
+              <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_104px_auto] sm:items-center">
                 <Input
                   id="used"
                   type="number"
@@ -295,16 +309,17 @@ export function DataPlanPage() {
                   step="0.01"
                   disabled={!editingUsed}
                   value={form.used}
-                  onChange={(event) => setForm((value) => ({ ...value, used: event.target.value }))}
+                  onChange={(event) =>
+                    patchForm((value) => ({ ...value, used: event.target.value }))
+                  }
                 />
                 <NativeSelectWrap>
                   <Select
                     aria-label="已使用单位"
-                    className="w-28"
                     disabled={!editingUsed}
                     value={form.usedUnit}
                     onChange={(event) =>
-                      setForm((value) => ({ ...value, usedUnit: event.target.value }))
+                      patchForm((value) => ({ ...value, usedUnit: event.target.value }))
                     }
                   >
                     {form.type === "data" ? (
@@ -331,7 +346,7 @@ export function DataPlanPage() {
             <div className="flex justify-end">
               <Button type="submit" loading={loading}>
                 <Save />
-                保存流量计划
+                保存流量套餐
               </Button>
             </div>
           </form>
@@ -379,8 +394,10 @@ export function VpnPage() {
     type: "l2tp",
   });
   const [status, setStatus] = useState({ vpn_state: "", connect_status: "" });
+  const mounted = useRef(true);
 
   useEffect(() => {
+    mounted.current = true;
     getValues(
       [
         "vpn_name",
@@ -395,9 +412,10 @@ export function VpnPage() {
       true,
     )
       .then((data) => {
+        if (!mounted.current) return;
         setForm({
           username: data.vpn_name || "",
-          password: data.vpn_password || "",
+          password: unmaskPassword(data.vpn_password, false),
           server: data.vpn_server_ip || "",
           type: data.vpn_type || "l2tp",
         });
@@ -407,18 +425,35 @@ export function VpnPage() {
         });
       })
       .catch((error) => toast.error(error instanceof Error ? error.message : "读取失败"))
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (mounted.current) setLoading(false);
+      });
+    return () => {
+      mounted.current = false;
+    };
   }, []);
 
+  const currentVpnState = status.vpn_state || network.vpn_state || "";
+  const currentConnectStatus = status.connect_status || network.connect_status || "";
   const connected =
-    status.vpn_state === "1" ||
-    status.connect_status === "connected" ||
-    network.vpn_state === "1" ||
-    network.connect_status === "connected";
+    currentVpnState === "open" || currentVpnState === "1" || currentConnectStatus === "connected";
+
+  async function pollVpnStatus() {
+    for (let index = 0; index < 20 && mounted.current; index++) {
+      await sleep(1000);
+      if (!mounted.current) return;
+      const latest = await getValues(["vpn_state", "connect_status"], true);
+      setStatus({
+        vpn_state: latest.vpn_state || "",
+        connect_status: latest.connect_status || "",
+      });
+      if (latest.connect_status !== "setting") return;
+    }
+  }
 
   async function connect(event: React.FormEvent) {
     event.preventDefault();
-    if (!form.server) {
+    if (!form.server.trim()) {
       toast.error("请输入 VPN 服务器地址");
       return;
     }
@@ -430,15 +465,16 @@ export function VpnPage() {
           vpn_name: form.username,
           vpn_type: form.type,
           vpn_password: form.password,
-          vpn_server_ip: form.server,
+          vpn_server_ip: form.server.trim(),
         }),
         "VPN 连接请求已发送",
       );
-      setStatus({ vpn_state: "1", connect_status: "connected" });
+      setStatus({ vpn_state: "open", connect_status: "setting" });
+      await pollVpnStatus();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "连接失败");
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }
 
@@ -446,11 +482,11 @@ export function VpnPage() {
     setLoading(true);
     try {
       await submitDevice(postApi({ goformId: "GOFORM_CLOSE_VPN" }), "VPN 已断开");
-      setStatus({ vpn_state: "0", connect_status: "disconnected" });
+      setStatus({ vpn_state: "close", connect_status: "disconnect" });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "断开失败");
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }
 
@@ -462,7 +498,7 @@ export function VpnPage() {
         description="配置设备级 L2TP 或 PPTP 隧道，所有通过热点访问互联网的客户端将共用此连接。"
         actions={
           <Badge variant={connected ? "success" : "secondary"}>
-            {connected ? "已连接" : "未连接"}
+            {currentConnectStatus === "setting" ? "连接中" : connected ? "已连接" : "未连接"}
           </Badge>
         }
       />
@@ -495,9 +531,8 @@ export function VpnPage() {
                 />
               </FormField>
               <FormField label="密码" htmlFor="vpn-password">
-                <Input
+                <PasswordInput
                   id="vpn-password"
-                  type="password"
                   value={form.password}
                   onChange={(event) =>
                     setForm((value) => ({ ...value, password: event.target.value }))
@@ -546,19 +581,30 @@ interface ApnProfile {
   username: string;
   password: string;
   pdp: string;
+  apn6: string;
+  auth6: string;
+  username6: string;
+  password6: string;
 }
 
-function parseProfile(raw: string, index: number): ApnProfile {
-  const parts = (raw || "").split("($)");
+function parseProfile(raw4 = "", raw6 = "", index: number): ApnProfile {
+  const parts4 = raw4.split("($)");
+  const parts6 = raw6.split("($)");
+  const auth = (parts4[4] || "none").toLowerCase();
+  const auth6 = (parts6[4] || "none").toLowerCase();
   return {
     index,
-    name: parts[0] || "",
-    apn: parts[1] || "",
-    dial: parts[3] || "*99#",
-    auth: parts[4] || "",
-    username: parts[5] || "",
-    password: parts[6] || "",
-    pdp: parts[7] || "IP",
+    name: parts4[0] || parts6[0] || "",
+    apn: parts4[1] || "",
+    dial: parts4[3] || "*99#",
+    auth: auth || "none",
+    username: parts4[5] || "",
+    password: parts4[6] || "",
+    pdp: parts4[7] || parts6[7] || "IP",
+    apn6: parts6[1] || "",
+    auth6: auth6 || "none",
+    username6: parts6[5] || "",
+    password6: parts6[6] || "",
   };
 }
 
@@ -567,16 +613,22 @@ const emptyProfile: ApnProfile = {
   name: "",
   apn: "",
   dial: "*99#",
-  auth: "",
+  auth: "none",
   username: "",
   password: "",
   pdp: "IP",
+  apn6: "",
+  auth6: "none",
+  username6: "",
+  password6: "",
 };
 
 export function ApnPage() {
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState("auto");
   const [currentName, setCurrentName] = useState("");
+  const [presetCount, setPresetCount] = useState(1);
+  const [autoProfile, setAutoProfile] = useState<ApnProfile>(emptyProfile);
   const [profiles, setProfiles] = useState<ApnProfile[]>([]);
   const [selected, setSelected] = useState(0);
   const [adding, setAdding] = useState(false);
@@ -587,26 +639,42 @@ export function ApnPage() {
     setLoading(true);
     try {
       const fields = [
-        ...Array.from({ length: 20 }, (_, index) => `APN_config${index}`),
+        ...Array.from({ length: 20 }, (_, index) => `APN_configtmp${index}`),
+        ...Array.from({ length: 20 }, (_, index) => `ipv6_APN_configtmp${index}`),
+        ...Array.from({ length: 10 }, (_, index) => `APN_config${index}`),
         "apn_auto_config",
+        "ipv6_apn_auto_config",
         "m_profile_name",
         "profile_name",
         "apn_mode",
+        "apn_index",
         "Current_index",
+        "apn_num_preset",
       ];
       const data = await getValues(fields);
+      const preset = Number(data.apn_num_preset || 1);
+      setPresetCount(Number.isFinite(preset) && preset > 0 ? preset : 1);
+
       const nextProfiles = Array.from({ length: 20 }, (_, index) =>
-        parseProfile(data[`APN_config${index}`], index),
+        parseProfile(
+          data[`APN_configtmp${index}`] || data[`APN_config${index}`] || "",
+          data[`ipv6_APN_configtmp${index}`] || "",
+          index,
+        ),
       ).filter((item) => item.name);
-      const autoProfile = parseProfile(data.apn_auto_config, -1);
+
+      const nextAuto = parseProfile(data.apn_auto_config, data.ipv6_apn_auto_config, -1);
+      setAutoProfile(nextAuto);
+
       const nextMode = data.apn_mode || "auto";
       setMode(nextMode);
-      setCurrentName(data.m_profile_name || data.profile_name || autoProfile.name);
+      setCurrentName(data.m_profile_name || data.profile_name || nextAuto.name);
       setProfiles(nextProfiles);
+
       if (nextMode === "auto") {
-        setProfile(autoProfile);
+        setProfile(nextAuto);
       } else {
-        const currentIndex = Math.max(0, Number(data.Current_index || 0));
+        const currentIndex = Math.max(0, Number(data.apn_index || data.Current_index || 0));
         const found = nextProfiles.find((item) => item.index === currentIndex) || nextProfiles[0];
         if (found) {
           setSelected(found.index);
@@ -631,6 +699,10 @@ export function ApnPage() {
   }
 
   async function apply() {
+    if (mode === "manual" && profile.index < 0) {
+      toast.error("请先选择或新建一条手动 APN 配置");
+      return;
+    }
     setLoading(true);
     try {
       if (mode === "auto") {
@@ -657,7 +729,7 @@ export function ApnPage() {
             goformId: "APN_PROC_EX",
             apn_action: "set_default",
             apn_mode: "manual",
-            set_default_flag: "manual",
+            set_default_flag: "1",
             pdp_type: profile.pdp,
             index: profile.index,
           }),
@@ -677,33 +749,41 @@ export function ApnPage() {
     }
   }
 
-  async function addProfile() {
-    if (!profile.name || profile.name === "Default" || !profile.apn) {
+  async function saveProfile(isCreate: boolean) {
+    const activeApn = profile.pdp === "IPv6" ? profile.apn6 : profile.apn;
+    if (!profile.name.trim() || profile.name === "Default" || !activeApn.trim()) {
       toast.error("配置名称与 APN 不能为空，名称不能使用 Default");
       return;
     }
-    if (profiles.some((item) => item.name === profile.name)) {
+    if (
+      profiles.some(
+        (item) => item.name === profile.name && (isCreate || item.index !== profile.index),
+      )
+    ) {
       toast.error("配置文件名称不能重复");
       return;
     }
-    const freeIndex = Array.from({ length: 20 }, (_, index) => index).find(
-      (index) => !profiles.some((item) => item.index === index),
-    );
-    if (freeIndex === undefined) {
+    const targetIndex = isCreate
+      ? Array.from({ length: 20 }, (_, index) => index).find(
+          (index) => index >= presetCount && !profiles.some((item) => item.index === index),
+        )
+      : profile.index;
+    if (targetIndex === undefined || targetIndex < 0) {
       toast.error("设备 APN 配置槽已满");
       return;
     }
+
     setLoading(true);
     try {
       const common = {
         goformId: "APN_PROC_EX",
         apn_action: "save",
         apn_mode: "manual",
-        profile_name: profile.name,
+        profile_name: profile.name.trim(),
         wan_dial: profile.dial || "*99#",
         pdp_type: profile.pdp,
         pdp_select: "auto",
-        index: freeIndex,
+        index: targetIndex,
       };
       const ipv4 =
         profile.pdp === "IP" || profile.pdp === "IPv4v6"
@@ -711,31 +791,44 @@ export function ApnPage() {
               wan_apn: profile.apn,
               ppp_auth_mode: profile.auth || "none",
               ppp_username: profile.username,
-              ppp_passwd: profile.password,
+              ppp_passtmp: profile.password,
             }
           : {};
       const ipv6 =
-        profile.pdp === "IPv6" || profile.pdp === "IPv4v6"
+        profile.pdp === "IPv6"
           ? {
-              ipv6_wan_apn: profile.apn,
-              ipv6_ppp_auth_mode: profile.auth || "none",
-              ipv6_ppp_username: profile.username,
-              ipv6_ppp_passwd: profile.password,
+              ipv6_wan_apn: profile.apn6,
+              ipv6_ppp_auth_mode: profile.auth6 || "none",
+              ipv6_ppp_username: profile.username6,
+              ipv6_ppp_passtmp: profile.password6,
             }
-          : {};
-      await submitDevice(postApi({ ...common, ...ipv4, ...ipv6 }), "APN 配置已新增");
+          : profile.pdp === "IPv4v6"
+            ? {
+                ipv6_wan_apn: profile.apn6 || profile.apn,
+                ipv6_ppp_auth_mode: profile.auth6 || profile.auth || "none",
+                ipv6_ppp_username: profile.username6 || profile.username,
+                ipv6_ppp_passtmp: profile.password6 || profile.password,
+                dns_mode: "auto",
+                prefer_dns_manual: "",
+                standby_dns_manual: "",
+              }
+            : {};
+      await submitDevice(
+        postApi({ ...common, ...ipv4, ...ipv6 }),
+        isCreate ? "APN 配置已新增" : "APN 配置已保存",
+      );
       setAdding(false);
       await loadProfiles();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "新增失败");
+      toast.error(error instanceof Error ? error.message : "保存失败");
     } finally {
       setLoading(false);
     }
   }
 
   async function deleteProfile() {
-    if (profile.index <= 0) {
-      toast.error("默认配置不能删除");
+    if (profile.index < presetCount) {
+      toast.error("默认预设配置不能删除");
       return;
     }
     if (
@@ -745,8 +838,9 @@ export function ApnPage() {
         confirmLabel: "删除配置",
         destructive: true,
       }))
-    )
+    ) {
       return;
+    }
     setLoading(true);
     try {
       await submitDevice(
@@ -766,21 +860,26 @@ export function ApnPage() {
     }
   }
 
-  const editable = adding;
+  const editable = adding || (mode === "manual" && profile.index >= presetCount);
+  const useV6Primary = profile.pdp === "IPv6";
+  const apnValue = useV6Primary ? profile.apn6 : profile.apn;
+  const authValue = useV6Primary ? profile.auth6 : profile.auth;
+  const userValue = useV6Primary ? profile.username6 : profile.username;
+  const passValue = useV6Primary ? profile.password6 : profile.password;
 
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Cellular profile"
         title="APN 设置"
-        description="管理运营商接入点配置，支持自动识别、手动配置、新增、应用与删除。"
+        description="管理运营商接入点配置，支持自动识别、手动配置、新增、编辑、应用与删除。"
         actions={<Badge variant="secondary">当前：{currentName || "未识别"}</Badge>}
       />
       <SettingsLayout
         aside={
           <HelpCard>
             <p>如果运营商未提供固定 APN，建议保持自动模式。</p>
-            <p>PDP 类型决定使用 IPv4、IPv6 或双栈；鉴权参数由运营商提供。</p>
+            <p>索引 {presetCount - 1} 及之前的系统预设仅可应用，自定义配置可随时修改与删除。</p>
             <p>应用手动配置时，蜂窝网络会先断开再重新连接。</p>
           </HelpCard>
         }
@@ -797,9 +896,12 @@ export function ApnPage() {
                   id="apn-mode"
                   value={mode}
                   onChange={(event) => {
-                    setMode(event.target.value);
+                    const nextMode = event.target.value;
+                    setMode(nextMode);
                     setAdding(false);
-                    if (event.target.value === "manual" && profiles[0]) {
+                    if (nextMode === "auto") {
+                      setProfile(autoProfile);
+                    } else if (profiles[0]) {
                       selectProfile(profiles[0].index);
                     }
                   }}
@@ -812,8 +914,8 @@ export function ApnPage() {
 
             {mode === "manual" ? (
               <FormField label="配置文件" htmlFor="apn-profile">
-                <div className="flex gap-2">
-                  <NativeSelectWrap>
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <NativeSelectWrap className="flex-1">
                     <Select
                       id="apn-profile"
                       value={selected}
@@ -823,6 +925,7 @@ export function ApnPage() {
                       {profiles.map((item) => (
                         <option key={item.index} value={item.index}>
                           {item.name}
+                          {item.index < presetCount ? "（系统预设）" : ""}
                         </option>
                       ))}
                     </Select>
@@ -831,8 +934,9 @@ export function ApnPage() {
                     type="button"
                     variant={adding ? "secondary" : "outline"}
                     onClick={() => {
-                      setAdding((value) => !value);
-                      if (!adding) setProfile(emptyProfile);
+                      const next = !adding;
+                      setAdding(next);
+                      if (next) setProfile(emptyProfile);
                       else if (profiles[0]) selectProfile(profiles[0].index);
                     }}
                   >
@@ -849,7 +953,7 @@ export function ApnPage() {
                   <Select
                     id="pdp"
                     value={profile.pdp}
-                    disabled={!editable || mode === "auto"}
+                    disabled={!editable}
                     onChange={(event) =>
                       setProfile((value) => ({ ...value, pdp: event.target.value }))
                     }
@@ -864,7 +968,7 @@ export function ApnPage() {
                 <Input
                   id="profile-name"
                   value={profile.name}
-                  disabled={!editable || mode === "auto"}
+                  disabled={!editable}
                   onChange={(event) =>
                     setProfile((value) => ({ ...value, name: event.target.value }))
                   }
@@ -874,10 +978,15 @@ export function ApnPage() {
             <FormField label="APN" htmlFor="apn">
               <Input
                 id="apn"
-                value={profile.apn}
-                disabled={!editable || mode === "auto"}
-                onChange={(event) => setProfile((value) => ({ ...value, apn: event.target.value }))}
-                placeholder="例如 3gnet"
+                value={apnValue}
+                disabled={!editable}
+                onChange={(event) =>
+                  setProfile((value) => ({
+                    ...value,
+                    [useV6Primary ? "apn6" : "apn"]: event.target.value,
+                  }))
+                }
+                placeholder="例如 ctlte 或 3gnet"
               />
             </FormField>
             <div className="grid gap-5 sm:grid-cols-2">
@@ -885,13 +994,16 @@ export function ApnPage() {
                 <NativeSelectWrap>
                   <Select
                     id="apn-auth"
-                    value={profile.auth}
-                    disabled={!editable || mode === "auto"}
+                    value={authValue}
+                    disabled={!editable}
                     onChange={(event) =>
-                      setProfile((value) => ({ ...value, auth: event.target.value }))
+                      setProfile((value) => ({
+                        ...value,
+                        [useV6Primary ? "auth6" : "auth"]: event.target.value,
+                      }))
                     }
                   >
-                    <option value="">NONE</option>
+                    <option value="none">NONE</option>
                     <option value="chap">CHAP</option>
                     <option value="pap">PAP</option>
                     <option value="pap_chap">PAP / CHAP</option>
@@ -906,45 +1018,61 @@ export function ApnPage() {
               <FormField label="用户名" htmlFor="apn-user">
                 <Input
                   id="apn-user"
-                  value={profile.username}
-                  disabled={!editable || mode === "auto"}
+                  value={userValue}
+                  disabled={!editable}
                   onChange={(event) =>
-                    setProfile((value) => ({ ...value, username: event.target.value }))
+                    setProfile((value) => ({
+                      ...value,
+                      [useV6Primary ? "username6" : "username"]: event.target.value,
+                    }))
                   }
                 />
               </FormField>
               <FormField label="密码" htmlFor="apn-password">
-                <Input
+                <PasswordInput
                   id="apn-password"
-                  type="password"
-                  value={profile.password}
-                  disabled={!editable || mode === "auto"}
+                  value={passValue}
+                  disabled={!editable}
                   onChange={(event) =>
-                    setProfile((value) => ({ ...value, password: event.target.value }))
+                    setProfile((value) => ({
+                      ...value,
+                      [useV6Primary ? "password6" : "password"]: event.target.value,
+                    }))
                   }
                 />
               </FormField>
             </div>
             <div className="flex flex-wrap justify-end gap-2">
               {adding ? (
-                <Button type="button" onClick={addProfile} loading={loading}>
+                <Button type="button" onClick={() => void saveProfile(true)} loading={loading}>
                   <Plus />
                   添加配置
                 </Button>
               ) : (
                 <>
-                  {mode === "manual" && profile.index > 0 ? (
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      onClick={deleteProfile}
-                      loading={loading}
-                    >
-                      <Trash2 />
-                      删除
-                    </Button>
+                  {mode === "manual" && profile.index >= presetCount ? (
+                    <>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        onClick={() => void deleteProfile()}
+                        loading={loading}
+                      >
+                        <Trash2 />
+                        删除
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => void saveProfile(false)}
+                        loading={loading}
+                      >
+                        <Save />
+                        保存修改
+                      </Button>
+                    </>
                   ) : null}
-                  <Button type="button" onClick={apply} loading={loading}>
+                  <Button type="button" onClick={() => void apply()} loading={loading}>
                     <Save />
                     应用配置
                   </Button>
@@ -965,10 +1093,20 @@ const tagMeta: Record<
   "0": { label: "已接收", variant: "default" },
   "1": { label: "未读", variant: "success" },
   "2": { label: "已发送", variant: "warning" },
+  "3": { label: "发送失败", variant: "secondary" },
   "4": { label: "草稿", variant: "secondary" },
 };
 
+const VALIDITY_MAP: Record<string, string> = {
+  "143": "twelve_hours",
+  "167": "one_day",
+  "173": "one_week",
+  "244": "largest",
+  "255": "largest",
+};
+
 export function MessagesPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const storeMessages = useDeviceStore((state) => state.snapshot.messages);
   const [tab, setTab] = useState<"device" | "sim" | "settings">("device");
   const [messages, setMessages] = useState<SmsMessage[]>(storeMessages);
@@ -985,6 +1123,25 @@ export function MessagesPage() {
   const [number, setNumber] = useState("");
   const [content, setContent] = useState("");
   const confirm = useConfirm();
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const to = searchParams.get("to");
+    if (to) {
+      setSelectedMessage(null);
+      setNumber(to);
+      setContent("");
+      setDialogOpen(true);
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     setMessages(storeMessages.filter((message) => message.number !== "Config"));
@@ -993,9 +1150,10 @@ export function MessagesPage() {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [capacityData, nextMessages, centerData, simData] = await Promise.all([
+      const [capacityData, nextMessages, paraData, fallbackCenter, simData] = await Promise.all([
         getApi("cmd=sms_capacity_info", true),
         getMessages(),
+        getApi("cmd=sms_parameter_info", true).catch(() => ({}) as Record<string, string>),
         getValues(["sms_center_num", "sms_validity", "sms_delivery_report"], true).catch(
           () => ({}) as Record<string, string>,
         ),
@@ -1004,6 +1162,7 @@ export function MessagesPage() {
           true,
         ).catch(() => ({ messages: [] as unknown as SmsMessage[] })),
       ]);
+      if (!mounted.current) return;
       setCapacity({
         total: Number(capacityData.sms_nv_total || 0),
         used:
@@ -1021,22 +1180,33 @@ export function MessagesPage() {
         (message) => message.number !== "Config",
       );
       setSimMessages(simList);
-      const center = centerData as Record<string, string>;
+      const validityCode = String(paraData.sms_para_validity_period || "");
       setSettings({
-        validity: center.sms_validity || "twelve_hours",
-        center: center.sms_center_num || "",
-        report: center.sms_delivery_report || "0",
+        validity: VALIDITY_MAP[validityCode] || fallbackCenter.sms_validity || "twelve_hours",
+        center: paraData.sms_para_sca || fallbackCenter.sms_center_num || "",
+        report: paraData.sms_para_status_report || fallbackCenter.sms_delivery_report || "0",
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "短信读取失败");
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  async function waitSmsCommand(smsCmd: number) {
+    for (let index = 0; index < 20 && mounted.current; index++) {
+      await sleep(700);
+      if (!mounted.current) return;
+      const res = await getApi(`cmd=sms_cmd_status_info&sms_cmd=${smsCmd}`, true);
+      const status = res.sms_cmd_status_result;
+      if (!status || status === "3") return;
+      if (status === "2") throw new Error("设备短信操作执行失败");
+    }
+  }
 
   async function saveSettings(event: React.FormEvent) {
     event.preventDefault();
@@ -1053,10 +1223,11 @@ export function MessagesPage() {
         }),
         "短信中心设置已保存",
       );
+      await waitSmsCommand(3);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "保存失败");
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }
 
@@ -1070,9 +1241,15 @@ export function MessagesPage() {
   async function openMessage(message: SmsMessage) {
     setSelectedMessage(message);
     setNumber(message.number);
-    setContent(message.tag === "4" ? message.content : "");
+    setContent(message.tag === "4" ? decodeMessage(message.content) : "");
     setDialogOpen(true);
     if (message.tag === "1") {
+      setMessages((current) =>
+        current.map((item) => (item.id === message.id ? { ...item, tag: "0" } : item)),
+      );
+      setSimMessages((current) =>
+        current.map((item) => (item.id === message.id ? { ...item, tag: "0" } : item)),
+      );
       try {
         await postApi({ tag: "0", msg_id: `${message.id};`, goformId: "SET_MSG_READ" });
       } catch {
@@ -1082,59 +1259,66 @@ export function MessagesPage() {
   }
 
   async function sendMessage() {
-    if (number.length <= 3 || !content.trim()) {
+    const targetNumber = number.trim();
+    if (!targetNumber || !content.trim()) {
       toast.error("请输入有效号码与短信内容");
       return;
     }
     setLoading(true);
     try {
+      const { encodeType } = getEncodeType(content);
       await submitDevice(
         postApi({
           ID: "-1",
           notCallback: "true",
           goformId: "SEND_SMS",
-          SMSNumber: number,
-          encode_type: "GSM7_default",
+          Number: targetNumber,
+          encode_type: encodeType,
           sms_time: smsTime(),
-          SMSMessage: asciiToHex(content),
+          MessageBody: asciiToHex(content),
         }),
         "短信已提交发送",
       );
+      await waitSmsCommand(4);
       setDialogOpen(false);
       await refresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "发送失败");
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }
 
   async function saveDraft() {
-    if (number.length <= 3 || !content.trim()) {
+    const targetNumber = number.trim();
+    if (!targetNumber || !content.trim()) {
       toast.error("号码与草稿内容不能为空");
       return;
     }
     setLoading(true);
     try {
+      const { encodeType } = getEncodeType(content);
+      const isEditingDraft = selectedMessage?.tag === "4";
       await submitDevice(
         postApi({
-          Index: "-1",
-          draft_group_id: "",
+          Index: isEditingDraft ? selectedMessage.id : "-1",
+          draft_group_id: isEditingDraft ? selectedMessage.draft_group_id || "" : "",
           notCallback: "true",
           goformId: "SAVE_SMS",
-          SMSNumber: number,
-          encode_type: "GSM7_default",
+          SMSNumber: targetNumber.endsWith(";") ? targetNumber : `${targetNumber};`,
+          encode_type: encodeType,
           sms_time: smsTime(),
           SMSMessage: asciiToHex(content),
         }),
         "草稿已保存",
       );
+      await waitSmsCommand(5);
       setDialogOpen(false);
       await refresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "保存失败");
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }
 
@@ -1142,12 +1326,13 @@ export function MessagesPage() {
     if (
       !(await confirm({
         title: "删除这条短信？",
-        description: `来自 ${message.number || "未知号码"} 的短信将从设备中删除。`,
+        description: `来自 ${message.number || "未知号码"} 的短信将从${tab === "sim" ? " SIM 卡" : "设备"}中删除。`,
         confirmLabel: "删除短信",
         destructive: true,
       }))
-    )
+    ) {
       return;
+    }
     setLoading(true);
     try {
       await submitDevice(
@@ -1158,11 +1343,43 @@ export function MessagesPage() {
         }),
         "短信已删除",
       );
+      await waitSmsCommand(6);
       await refresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "删除失败");
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
+    }
+  }
+
+  async function clearAllMessages() {
+    const location = tab === "sim" ? "0" : "1";
+    if (
+      !(await confirm({
+        title: `清空${tab === "sim" ? " SIM 卡" : "设备侧"}全部短信？`,
+        description: "此操作将永久删除当前存储中的所有短信，且无法恢复。",
+        confirmLabel: "确认清空",
+        destructive: true,
+      }))
+    ) {
+      return;
+    }
+    setLoading(true);
+    try {
+      await submitDevice(
+        postApi({
+          goformId: "ALL_DELETE_SMS",
+          notCallback: "true",
+          which_cgi: location,
+        }),
+        "短信箱已清空",
+      );
+      await waitSmsCommand(6);
+      await refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "清空失败");
+    } finally {
+      if (mounted.current) setLoading(false);
     }
   }
 
@@ -1181,7 +1398,7 @@ export function MessagesPage() {
         description="设备侧与 SIM 卡侧短信、中心号码与发送报告设置。"
         actions={
           <>
-            <Button variant="outline" onClick={refresh} loading={loading}>
+            <Button variant="outline" onClick={() => void refresh()} loading={loading}>
               <RefreshCw />
               刷新
             </Button>
@@ -1210,7 +1427,11 @@ export function MessagesPage() {
         ))}
       </div>
       {tab === "settings" ? (
-        <SettingsCard title="短信设置" description="对应原厂短信中心号与有效期" loading={loading}>
+        <SettingsCard
+          title="短信设置"
+          description="配置短信中心号、有效期与送达报告"
+          loading={loading}
+        >
           <form onSubmit={saveSettings} className="grid max-w-xl gap-5">
             <FormField label="有效期" htmlFor="sms-validity">
               <NativeSelectWrap>
@@ -1238,18 +1459,20 @@ export function MessagesPage() {
               />
             </FormField>
             <FormField label="发送报告">
-              <div className="flex gap-4 text-sm">
-                <label className="flex items-center gap-2">
+              <div className="flex flex-wrap gap-3 text-sm">
+                <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-1.5">
                   <input
                     type="radio"
+                    name="sms-delivery-report"
                     checked={settings.report === "1"}
                     onChange={() => setSettings((value) => ({ ...value, report: "1" }))}
                   />
                   启用
                 </label>
-                <label className="flex items-center gap-2">
+                <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-1.5">
                   <input
                     type="radio"
+                    name="sms-delivery-report"
                     checked={settings.report !== "1"}
                     onChange={() => setSettings((value) => ({ ...value, report: "0" }))}
                   />
@@ -1273,58 +1496,130 @@ export function MessagesPage() {
               ? `存储空间 ${capacity.simUsed} / ${capacity.simTotal || "—"}`
               : `存储空间 ${capacity.used} / ${capacity.total || "—"}`
           }
+          actions={
+            list.length > 0 ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-destructive"
+                onClick={() => void clearAllMessages()}
+                disabled={loading}
+              >
+                <Trash2 />
+                清空
+              </Button>
+            ) : null
+          }
           loading={loading}
         >
           {list.length ? (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[780px] text-left text-sm">
-                <thead>
-                  <tr className="border-b border-border text-xs text-muted-foreground">
-                    <th className="pb-3 font-medium">号码</th>
-                    <th className="pb-3 font-medium">类型</th>
-                    <th className="pb-3 font-medium">内容</th>
-                    <th className="pb-3 font-medium">时间</th>
-                    <th className="pb-3 text-right font-medium">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {list.map((message) => {
-                    const meta = tagMeta[message.tag] || {
-                      label: "未知",
-                      variant: "secondary" as const,
-                    };
-                    return (
-                      <tr key={`${tab}-${message.id}`}>
-                        <td className="py-3.5 font-mono text-xs">{message.number}</td>
-                        <td className="py-3.5">
-                          <Badge variant={meta.variant}>{meta.label}</Badge>
-                        </td>
-                        <td className="max-w-[360px] truncate py-3.5">{message.content}</td>
-                        <td className="py-3.5 text-xs text-muted-foreground">{message.date}</td>
-                        <td className="py-3.5">
-                          <div className="flex justify-end gap-1">
-                            <Button variant="ghost" size="sm" onClick={() => openMessage(message)}>
-                              查看 / 回复
-                            </Button>
-                            {tab === "device" ? (
+            <>
+              <div className="space-y-3 md:hidden">
+                {list.map((message) => {
+                  const meta = tagMeta[message.tag] || {
+                    label: "未知",
+                    variant: "secondary" as const,
+                  };
+                  const text = decodeMessage(message.content);
+                  return (
+                    <div
+                      key={`${tab}-${message.id}`}
+                      className="rounded-xl border border-border bg-background/55 p-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-xs font-semibold">
+                          {message.number || "未知号码"}
+                        </span>
+                        <Badge variant={meta.variant}>{meta.label}</Badge>
+                      </div>
+                      <p className="mt-2 line-clamp-2 text-sm text-foreground">
+                        {text || "（空内容）"}
+                      </p>
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs text-muted-foreground">
+                          {formatSmsDate(message.date)}
+                        </span>
+                        <div className="flex gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void openMessage(message)}
+                          >
+                            查看 / 回复
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive"
+                            onClick={() => void deleteMessage(message)}
+                            aria-label="删除短信"
+                          >
+                            <Trash2 />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full min-w-[740px] text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-xs text-muted-foreground">
+                      <th className="pb-3 font-medium">号码</th>
+                      <th className="pb-3 font-medium">类型</th>
+                      <th className="pb-3 font-medium">内容</th>
+                      <th className="pb-3 font-medium">时间</th>
+                      <th className="pb-3 text-right font-medium">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {list.map((message) => {
+                      const meta = tagMeta[message.tag] || {
+                        label: "未知",
+                        variant: "secondary" as const,
+                      };
+                      const text = decodeMessage(message.content);
+                      return (
+                        <tr key={`${tab}-${message.id}`}>
+                          <td className="py-3.5 font-mono text-xs">{message.number}</td>
+                          <td className="py-3.5">
+                            <Badge variant={meta.variant}>{meta.label}</Badge>
+                          </td>
+                          <td className="max-w-[360px] truncate py-3.5" title={text}>
+                            {text}
+                          </td>
+                          <td className="py-3.5 text-xs text-muted-foreground">
+                            {formatSmsDate(message.date)}
+                          </td>
+                          <td className="py-3.5">
+                            <div className="flex items-center justify-end gap-1">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => void openMessage(message)}
+                              >
+                                查看 / 回复
+                              </Button>
                               <Button
                                 variant="ghost"
                                 size="icon"
                                 className="text-destructive"
-                                onClick={() => deleteMessage(message)}
+                                onClick={() => void deleteMessage(message)}
                                 aria-label="删除短信"
                               >
                                 <Trash2 />
                               </Button>
-                            ) : null}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           ) : (
             <EmptyState
               title="短信箱为空"
@@ -1345,10 +1640,10 @@ export function MessagesPage() {
           transition
           className="fixed inset-0 bg-slate-950/55 backdrop-blur-sm transition data-closed:opacity-0"
         />
-        <div className="fixed inset-0 flex items-center justify-center overflow-y-auto p-4">
+        <div className="fixed inset-0 flex items-start justify-center overflow-y-auto p-4 sm:items-center">
           <DialogPanel
             transition
-            className="w-full max-w-xl rounded-2xl border border-border bg-card p-5 shadow-2xl transition data-closed:translate-y-3 data-closed:scale-95 data-closed:opacity-0"
+            className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-xl overflow-y-auto rounded-2xl border border-border bg-card p-5 shadow-2xl transition data-closed:translate-y-3 data-closed:scale-95 data-closed:opacity-0"
           >
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -1356,7 +1651,7 @@ export function MessagesPage() {
                   {selectedMessage ? "短信详情" : "新建短信"}
                 </DialogTitle>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  最多输入 765 个字符，发送编码由设备处理。
+                  最多输入 765 个字符，发送编码由内容自动识别。
                 </p>
               </div>
               <Button
@@ -1378,14 +1673,21 @@ export function MessagesPage() {
                 />
               </FormField>
               {selectedMessage && selectedMessage.tag !== "4" ? (
-                <FormField label="原短信">
-                  <Textarea value={selectedMessage.content} readOnly className="bg-muted/40" />
+                <FormField label="原短信" htmlFor="sms-original-content">
+                  <Textarea
+                    id="sms-original-content"
+                    value={decodeMessage(selectedMessage.content)}
+                    readOnly
+                    className="bg-muted/40"
+                  />
                 </FormField>
               ) : null}
               <FormField
                 label={selectedMessage && selectedMessage.tag !== "4" ? "回复内容" : "短信内容"}
+                htmlFor="sms-reply-content"
               >
                 <Textarea
+                  id="sms-reply-content"
                   maxLength={765}
                   value={content}
                   onChange={(event) => setContent(event.target.value)}
@@ -1396,11 +1698,11 @@ export function MessagesPage() {
               </FormField>
             </div>
             <div className="mt-6 flex flex-wrap justify-end gap-2">
-              <Button variant="outline" onClick={saveDraft} loading={loading}>
+              <Button variant="outline" onClick={() => void saveDraft()} loading={loading}>
                 <FilePenLine />
                 保存草稿
               </Button>
-              <Button onClick={sendMessage} loading={loading}>
+              <Button onClick={() => void sendMessage()} loading={loading}>
                 <Send />
                 发送短信
               </Button>
@@ -1416,6 +1718,10 @@ export function ExternalPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [input, setInput] = useState(searchParams.get("url") || "");
   const url = searchParams.get("url") || "";
+
+  useEffect(() => {
+    setInput(url);
+  }, [url]);
 
   function open(event: React.FormEvent) {
     event.preventDefault();
@@ -1439,21 +1745,34 @@ export function ExternalPage() {
         title="外部页面"
         description="在控制台中嵌入设备扩展页面或同一局域网内的管理工具。"
       />
-      <SettingsCard title="页面地址" description="目标网站可能会通过安全策略阻止嵌入">
-        <form onSubmit={open} className="flex flex-col gap-2 sm:flex-row">
+      <SettingsCard title="页面地址" description="若目标页面拒绝 iframe 嵌入，可改为新标签页打开">
+        <form onSubmit={open} className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <Input
+            aria-label="目标网址"
+            className="min-w-0 flex-1"
             value={input}
             onChange={(event) => setInput(event.target.value)}
             placeholder="http://192.168.0.1/example.html"
           />
-          <Button type="submit">
-            <ExternalLink />
-            打开页面
-          </Button>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <Button type="submit">
+              <ExternalLink />
+              打开页面
+            </Button>
+            {url ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => window.open(url, "_blank", "noopener,noreferrer")}
+              >
+                新标签页打开
+              </Button>
+            ) : null}
+          </div>
         </form>
       </SettingsCard>
       {url ? (
-        <div className="h-[calc(100vh-280px)] min-h-[520px] overflow-hidden rounded-2xl border border-border bg-white shadow-sm">
+        <div className="h-[65dvh] min-h-[360px] overflow-hidden rounded-2xl border border-border bg-white shadow-sm lg:h-[calc(100dvh-280px)]">
           <iframe src={url} title="外部设备页面" className="size-full border-0" />
         </div>
       ) : (

@@ -15,12 +15,12 @@ main.tsx
         ├── auth / account
         ├── dashboard（/）
         ├── wifi (+ extra-wifi-pages)
-        ├── network (+ extra-network-pages)
+        ├── network (+ setup-page, extra-network-pages)
         ├── security / firewall-pages
-        └── advanced (+ extra-advanced-pages)
+        └── advanced (+ extra-advanced-pages, sd-card-page)
 ```
 
-共享 UI 使用 shadcn/ui 可复制组件约定，Headless UI 承担 Dialog、Menu、Switch 等交互语义。品牌标识见 `src/components/brand-mark.tsx` 与 `public/favicon.svg`。
+共享 UI 使用 shadcn/ui 可复制组件约定，Headless UI 承担 Dialog、Menu、Switch 等交互语义。品牌标识见 `src/components/brand-mark.tsx` 与 `public/favicon.svg`；`public/mobile.html` 用于兼容固件 `goahead` 对移动端 User-Agent 的跳转兜底。
 
 ## 设备通讯
 
@@ -45,6 +45,7 @@ main.tsx
 | 业务域 | 路径 | 能力 |
 | --- | --- | --- |
 | 概览 | `/` | 状态、吞吐、开关、客户端摘要 |
+| 向导 | `/setup` | 快速配置 APN 与主 Wi-Fi |
 | 账户 | `/account/password` | `CHANGE_PASSWORD` |
 | 网络 | `/network/wifi` | 主 SSID / `SET_WIFI_SSID1_SETTINGS` |
 | 网络 | `/network/data-plan` | 流量计划 |
@@ -75,11 +76,13 @@ main.tsx
 | 高级 | `/advanced/tr069` | TR-069（按能力显隐） |
 | 高级 | `/advanced/at` | AT 命令 |
 | 高级 | `/advanced/device` | 维护、SNTP、标识 |
+| 高级 | `/advanced/sd-card` | SD 卡模式、HTTP 文件共享、上传下载管理 |
+| 访客 | `/httpshare-guest` | 免登录访客浏览共享 SD 卡文件 |
 
 ## UI 系统
 
 - 颜色通过 OKLCH token 定义，支持亮/暗主题。
-- 字体：Space Grotesk（显示）+ IBM Plex Sans（正文）+ IBM Plex Mono（数据）。
+- 字体：本地系统无衬线与等宽字体栈（无外网 CDN 依赖，适配设备离线控制台）。
 - 状态色：青绿=在线/健康，琥珀=提醒，红=危险。
 - 桌面分组侧栏，移动端 Dialog 导航；icon 按钮需 `aria-label`；尊重 `prefers-reduced-motion`。
 - 写操作提供提交态与反馈；危险操作二次确认。

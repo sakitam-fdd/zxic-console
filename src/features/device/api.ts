@@ -9,7 +9,7 @@ import { safeBtoa } from "@/lib/utils";
 
 let isR186x = false;
 
-function baseUrl() {
+export function baseUrl() {
   const value = import.meta.env.PUBLIC_BASE_URL || ".";
   return value.endsWith("/") ? value.slice(0, -1) : value;
 }
@@ -83,6 +83,48 @@ export async function postApi(data: Record<string, unknown>) {
   return parseResponse(response);
 }
 
+export async function uploadSdFile(
+  file: File,
+  dirPath: string,
+  timeStr: string,
+  timeUnix: number,
+): Promise<DeviceRecord> {
+  if (isMockEnabled()) {
+    return mockPostApi({
+      goformId: "HTTPSHARE_UPLOAD_MOCK",
+      path_SD_CARD: dirPath,
+      fileName: file.name,
+      fileSize: file.size,
+      path_SD_CARD_time: timeStr,
+      path_SD_CARD_time_unix: timeUnix,
+    });
+  }
+  const body = new FormData();
+  body.append("path_SD_CARD_time", timeStr);
+  body.append("path_SD_CARD_time_unix", String(timeUnix));
+  body.append("filename", file);
+  const response = await fetch(`${baseUrl()}/cgi-bin/httpshare/${encodeURIComponent(file.name)}`, {
+    method: "POST",
+    body,
+    credentials: "include",
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`上传失败（HTTP ${response.status}）`);
+  }
+  const lower = text.toLowerCase();
+  if (lower.includes("space_not_enough")) {
+    throw new Error("SD 卡剩余空间不足");
+  }
+  if (lower.includes("data_lost")) {
+    throw new Error("上传数据不完整，请重试");
+  }
+  if (lower.includes("failure") && !lower.includes("success")) {
+    throw new Error("文件上传失败");
+  }
+  return { result: "success" };
+}
+
 export function login(password: string) {
   return postApi({ goformId: "LOGIN", password: safeBtoa(password) });
 }
@@ -109,9 +151,33 @@ export function loadDeviceCapabilities() {
       "dns_manual_func_enable",
       "cstm_webui_imei",
       "cstm_webui_bandselect",
+      "need_support_pb",
     ],
     true,
   );
+}
+
+export function getLoginData() {
+  return getValues(
+    [
+      "modem_main_state",
+      "puknumber",
+      "pinnumber",
+      "blc_wan_mode",
+      "blc_wan_auto_mode",
+      "psw_fail_num_str",
+      "login_lock_time",
+      "psw_changed",
+      "sd_card_state",
+      "sdcard_mode_option",
+      "HTTP_SHARE_STATUS",
+    ],
+    true,
+  );
+}
+
+export function getResideBand() {
+  return getApi("cmd=GET_RESIDE_BAND", true);
 }
 
 export function checkSession() {
@@ -125,6 +191,7 @@ export function checkSession() {
       "network_provider",
       "sta_count",
       "m_sta_count",
+      "psw_changed",
     ],
     true,
   );

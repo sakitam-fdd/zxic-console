@@ -1,28 +1,87 @@
-import { Eye, EyeOff, LockKeyhole, Moon, Sun } from "lucide-react";
-import { useState } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { HardDrive, LockKeyhole, Moon, Sun } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { useTheme } from "@/app/theme-provider";
 import { BrandMark } from "@/components/brand-mark";
-import { Button, Card, Input } from "@/components/ui/primitives";
-import { login } from "@/features/device/api";
+import { Button, Card, PasswordInput } from "@/components/ui/primitives";
+import { getLoginData, login } from "@/features/device/api";
 import { useDeviceStore } from "@/features/device/store";
 
 const mockMode = import.meta.env.PUBLIC_MOCK === "true";
+const MAX_LOGIN_ATTEMPTS = 5;
+
+function formatLockCountdown(seconds: number) {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
 
 export default function LoginPage() {
   const [password, setPassword] = useState("");
-  const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [failLeft, setFailLeft] = useState(MAX_LOGIN_ATTEMPTS);
+  const [lockSeconds, setLockSeconds] = useState(0);
+  const [guestSdAvailable, setGuestSdAvailable] = useState(false);
   const authStatus = useDeviceStore((state) => state.authStatus);
   const setAuthStatus = useDeviceStore((state) => state.setAuthStatus);
+  const setPasswordChanged = useDeviceStore((state) => state.setPasswordChanged);
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
 
+  useEffect(() => {
+    let active = true;
+    async function syncLoginState() {
+      try {
+        const data = await getLoginData();
+        if (!active) return;
+        const left = data.psw_fail_num_str ? Number(data.psw_fail_num_str) : MAX_LOGIN_ATTEMPTS;
+        const lock = data.login_lock_time ? Number(data.login_lock_time) : 0;
+        setFailLeft(Number.isFinite(left) ? left : MAX_LOGIN_ATTEMPTS);
+        setLockSeconds(left <= 0 && lock > 0 ? lock : 0);
+        setGuestSdAvailable(
+          data.sd_card_state === "1" &&
+            data.sdcard_mode_option === "1" &&
+            data.HTTP_SHARE_STATUS === "Enabled",
+        );
+      } catch {
+        // Ignore transient read errors before login
+      }
+    }
+    void syncLoginState();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (lockSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      void getLoginData()
+        .then((data) => {
+          const left = data.psw_fail_num_str ? Number(data.psw_fail_num_str) : MAX_LOGIN_ATTEMPTS;
+          const lock = data.login_lock_time ? Number(data.login_lock_time) : 0;
+          setFailLeft(Number.isFinite(left) ? left : MAX_LOGIN_ATTEMPTS);
+          if (left > 0 || lock <= 0) {
+            setLockSeconds(0);
+          } else {
+            setLockSeconds(lock);
+          }
+        })
+        .catch(() => {
+          setLockSeconds((current) => Math.max(0, current - 1));
+        });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockSeconds]);
+
   if (authStatus === "authenticated") return <Navigate to="/" replace />;
+
+  const locked = failLeft <= 0 && lockSeconds > 0;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (locked) return;
     if (password.length < 4) {
       toast.error("请输入至少 4 位设备管理密码");
       return;
@@ -30,18 +89,53 @@ export default function LoginPage() {
     setLoading(true);
     try {
       const response = await login(password);
-      if (response.result === "0") {
+      if (["0", "4"].includes(String(response.result))) {
+        let nextRoute = "/";
+        try {
+          const info = await getLoginData();
+          setPasswordChanged(info.psw_changed !== "0");
+          if (
+            info.modem_main_state === "modem_waitpin" ||
+            info.modem_main_state === "modem_waitpuk"
+          ) {
+            toast.warning("SIM 卡需要输入 PIN 或 PUK 码才能解锁网络");
+            nextRoute = "/advanced/pin";
+          } else if (info.modem_main_state === "modem_imsi_waitnck") {
+            toast.warning("设备处于网络锁状态，请输入解锁码");
+            nextRoute = "/advanced/sim";
+          } else {
+            toast.success("设备连接成功");
+          }
+        } catch {
+          toast.success("设备连接成功");
+        }
         setAuthStatus("authenticated");
-        toast.success("设备连接成功");
-        navigate("/", { replace: true });
+        navigate(nextRoute, { replace: true });
         return;
       }
+
+      if (response.result === "3") {
+        try {
+          const data = await getLoginData();
+          const left = data.psw_fail_num_str ? Number(data.psw_fail_num_str) : MAX_LOGIN_ATTEMPTS;
+          const lock = data.login_lock_time ? Number(data.login_lock_time) : 0;
+          setFailLeft(Number.isFinite(left) ? left : MAX_LOGIN_ATTEMPTS);
+          if (left <= 0 && lock > 0) {
+            setLockSeconds(lock);
+            toast.error(`密码错误次数过多，请 ${formatLockCountdown(lock)} 后再试`);
+          } else if (left < MAX_LOGIN_ATTEMPTS) {
+            toast.error(`设备管理密码错误，还可尝试 ${left} 次`);
+          } else {
+            toast.error("设备管理密码错误");
+          }
+        } catch {
+          toast.error("设备管理密码错误");
+        }
+        return;
+      }
+
       const message =
-        response.result === "1"
-          ? "账号已被锁定，请稍后再试"
-          : response.result === "3"
-            ? "设备管理密码错误"
-            : "登录失败，请检查设备状态";
+        response.result === "2" ? "已有管理员会话，请先退出或稍后重试" : "登录失败，请检查设备状态";
       toast.error(message);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "无法连接设备");
@@ -112,37 +206,48 @@ export default function LoginPage() {
             </p>
           </div>
 
-          <form onSubmit={submit} className="mt-8 grid w-full gap-5 text-left">
-            <div className="grid w-full gap-2">
+          {locked ? (
+            <div
+              role="alert"
+              className="mt-5 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+            >
+              密码连续错误已达上限，请等待 {formatLockCountdown(lockSeconds)} 后重试。
+            </div>
+          ) : null}
+
+          <form onSubmit={submit} className="mt-7 grid w-full gap-5 text-left">
+            <div className="flex w-full flex-col gap-2">
               <label htmlFor="password" className="block text-sm font-medium leading-none">
                 设备管理密码
               </label>
-              <div className="relative w-full">
-                <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  id="password"
-                  autoFocus
-                  autoComplete="current-password"
-                  type={visible ? "text" : "password"}
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  className="w-full pl-10 pr-10"
-                  placeholder="输入管理密码"
-                />
-                <button
-                  type="button"
-                  onClick={() => setVisible((value) => !value)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  aria-label={visible ? "隐藏密码" : "显示密码"}
-                >
-                  {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                </button>
-              </div>
+              <PasswordInput
+                id="password"
+                autoFocus
+                autoComplete="current-password"
+                disabled={locked}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                leftIcon={<LockKeyhole className="size-4" />}
+                placeholder="输入管理密码"
+              />
             </div>
-            <Button type="submit" size="lg" className="w-full" loading={loading}>
+            <Button type="submit" size="lg" className="w-full" loading={loading} disabled={locked}>
               连接设备
             </Button>
           </form>
+
+          {guestSdAvailable ? (
+            <div className="mt-5 border-t border-border/70 pt-4">
+              <Link
+                to="/httpshare-guest"
+                className="inline-flex items-center gap-2 text-xs font-medium text-primary hover:underline"
+              >
+                <HardDrive className="size-3.5" />
+                免登录浏览共享 SD 卡文件
+              </Link>
+            </div>
+          ) : null}
+
           <p className="mt-6 text-left text-xs leading-5 text-muted-foreground">
             {mockMode
               ? "Mock 数据来自脱敏 HAR 快照，仅供界面调试。"

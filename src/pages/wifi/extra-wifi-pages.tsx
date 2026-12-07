@@ -8,6 +8,7 @@ import {
   FormField,
   Input,
   NativeSelectWrap,
+  PasswordInput,
   Select,
   Switch,
   Textarea,
@@ -15,7 +16,10 @@ import {
 import { submitDevice } from "@/features/device/actions";
 import { getValues, postApi } from "@/features/device/api";
 import { useDeviceStore } from "@/features/device/store";
-import { safeAtob, safeBtoa } from "@/lib/utils";
+import { useConfirm } from "@/features/feedback/confirm-provider";
+import { safeBtoa, unmaskPassword } from "@/lib/utils";
+import { defaultWifiClientLimit, wifiClientLimit } from "./client-limit";
+import { StationProfiles } from "./station-profiles";
 
 /** WPS 快速连接 · 原厂 #wlan_wps */
 export function WifiWpsPage() {
@@ -26,19 +30,32 @@ export function WifiWpsPage() {
     ssid: "",
     mode: "PBC",
     pin: "",
-    index: "0",
+    index: "1",
   });
+
+  const mainSsid = network.SSID1 || info.SSID1 || "";
+  const guestSsid = info.m_SSID || "";
+  const wifiOff = network.wifi_cur_state === "0";
+  const hiddenSsid = (form.index === "2" ? info.m_HideSSID : info.HideSSID) === "1";
 
   useEffect(() => {
     setForm((current) => ({
       ...current,
-      ssid: network.SSID1 || info.SSID1 || info.m_SSID || current.ssid,
+      ssid: current.index === "2" ? guestSsid || mainSsid : mainSsid || guestSsid || current.ssid,
     }));
-  }, [info.SSID1, info.m_SSID, network.SSID1]);
+  }, [guestSsid, mainSsid]);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!form.ssid) {
+    if (wifiOff) {
+      toast.error("Wi-Fi 已关闭，请先开启 Wi-Fi 热点");
+      return;
+    }
+    if (hiddenSsid) {
+      toast.error("隐藏 SSID 时无法使用 WPS，请先开启 SSID 广播");
+      return;
+    }
+    if (!form.ssid.trim()) {
       toast.error("请填写 WPS 对应的 SSID");
       return;
     }
@@ -80,12 +97,22 @@ export function WifiWpsPage() {
           </HelpCard>
         }
       >
-        <SettingsCard title="WPS 参数" description="WIFI_WPS_SET" loading={loading}>
+        <SettingsCard title="WPS 参数" description="快速无线配网设置" loading={loading}>
+          {wifiOff ? (
+            <p className="mb-4 rounded-xl border border-amber-500/20 bg-amber-500/8 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+              当前 Wi-Fi 已关闭，请先开启热点后再使用 WPS。
+            </p>
+          ) : hiddenSsid ? (
+            <p className="mb-4 rounded-xl border border-amber-500/20 bg-amber-500/8 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+              当前所选 SSID 已关闭广播，WPS 功能不可用。
+            </p>
+          ) : null}
           <form onSubmit={submit} className="grid gap-5">
             <FormField label="SSID" htmlFor="wps-ssid">
               <Input
                 id="wps-ssid"
                 value={form.ssid}
+                disabled={wifiOff}
                 onChange={(event) => setForm((value) => ({ ...value, ssid: event.target.value }))}
               />
             </FormField>
@@ -95,6 +122,7 @@ export function WifiWpsPage() {
                   <Select
                     id="wps-mode"
                     value={form.mode}
+                    disabled={wifiOff}
                     onChange={(event) =>
                       setForm((value) => ({ ...value, mode: event.target.value }))
                     }
@@ -109,12 +137,18 @@ export function WifiWpsPage() {
                   <Select
                     id="wps-index"
                     value={form.index}
-                    onChange={(event) =>
-                      setForm((value) => ({ ...value, index: event.target.value }))
-                    }
+                    disabled={wifiOff}
+                    onChange={(event) => {
+                      const nextIndex = event.target.value;
+                      setForm((value) => ({
+                        ...value,
+                        index: nextIndex,
+                        ssid: nextIndex === "2" ? guestSsid || value.ssid : mainSsid || value.ssid,
+                      }));
+                    }}
                   >
-                    <option value="0">主 SSID</option>
-                    <option value="1">访客 SSID</option>
+                    <option value="1">主 SSID</option>
+                    <option value="2">访客 SSID</option>
                   </Select>
                 </NativeSelectWrap>
               </FormField>
@@ -124,13 +158,14 @@ export function WifiWpsPage() {
                 <Input
                   id="wps-pin"
                   inputMode="numeric"
+                  disabled={wifiOff}
                   value={form.pin}
                   onChange={(event) => setForm((value) => ({ ...value, pin: event.target.value }))}
                 />
               </FormField>
             ) : null}
             <div className="flex justify-end">
-              <Button type="submit" loading={loading}>
+              <Button type="submit" loading={loading} disabled={wifiOff || hiddenSsid}>
                 <RadioTower />
                 启动 WPS
               </Button>
@@ -144,6 +179,8 @@ export function WifiWpsPage() {
 
 /** 访客 / 副 SSID · 原厂 #wlan_guset */
 export function WifiGuestPage() {
+  const [maxWifiClients, setMaxWifiClients] = useState(defaultWifiClientLimit);
+  const [canWrite, setCanWrite] = useState(false);
   const [loading, setLoading] = useState(true);
   const [enabled, setEnabled] = useState(false);
   const [form, setForm] = useState({
@@ -152,10 +189,11 @@ export function WifiGuestPage() {
     maxClients: "5",
     authMode: "WPA2PSK",
     cipher: "1",
-    noForwarding: "0",
-    showQr: "0",
+    noForwarding: false,
+    showQr: false,
     password: "",
   });
+  const confirm = useConfirm();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -163,6 +201,8 @@ export function WifiGuestPage() {
       const data = await getValues(
         [
           "m_ssid_enable",
+          "hw_version",
+          "MAX_Station_num",
           "m_SSID",
           "m_HideSSID",
           "m_MAX_Access_num",
@@ -171,22 +211,41 @@ export function WifiGuestPage() {
           "m_WPAPSK1",
           "m_NoForwarding",
           "m_show_qrcode_flag",
+          "m_EncrypType",
           "cipher",
         ],
         true,
       );
+      const rawCipher = data.m_EncrypType || data.cipher || "1";
+      const normalizedCipher =
+        rawCipher === "TKIP"
+          ? "0"
+          : rawCipher === "AES" || rawCipher === "CCMP"
+            ? "1"
+            : rawCipher === "TKIPAES" || rawCipher === "TKIPCCMP"
+              ? "2"
+              : rawCipher;
+      const supported =
+        data.m_ssid_enable === "1" ||
+        (Boolean(data.hw_version) &&
+          data.hw_version !== "F231ZC_V1.0_OM_OM" &&
+          data.m_ssid_enable === "0");
+      setCanWrite(supported);
+      setMaxWifiClients(wifiClientLimit(data.MAX_Station_num));
       setEnabled(data.m_ssid_enable === "1");
       setForm({
         ssid: data.m_SSID || "",
         hide: data.m_HideSSID || "0",
         maxClients: data.m_MAX_Access_num || "5",
         authMode: data.m_AuthMode || "WPA2PSK",
-        cipher: data.cipher || "1",
-        noForwarding: data.m_NoForwarding || "0",
-        showQr: data.m_show_qrcode_flag || "0",
-        password: safeAtob(data.m_WPAPSK1_encode || data.m_WPAPSK1),
+        cipher: normalizedCipher,
+        noForwarding: data.m_NoForwarding === "1",
+        showQr: data.m_show_qrcode_flag === "1",
+        password: unmaskPassword(data.m_WPAPSK1_encode || data.m_WPAPSK1),
       });
     } catch (error) {
+      setCanWrite(false);
+      setMaxWifiClients(defaultWifiClientLimit);
       toast.error(error instanceof Error ? error.message : "访客网络读取失败");
     } finally {
       setLoading(false);
@@ -198,16 +257,28 @@ export function WifiGuestPage() {
   }, [load]);
 
   async function toggleMultiSsid(next: boolean) {
+    if (!canWrite || loading) return;
+    if (
+      !(await confirm({
+        title: next ? "启用访客热点？" : "关闭访客热点？",
+        description: "切换副 SSID 会重启无线热点，已连接设备将短暂重连。",
+        confirmLabel: "确认切换",
+      }))
+    ) {
+      return;
+    }
     setEnabled(next);
     setLoading(true);
     try {
       await submitDevice(
         postApi({
           goformId: "SET_WIFI_INFO",
+          wifiEnabled: "1",
           m_ssid_enable: next ? "1" : "0",
         }),
         next ? "访客网络已启用" : "访客网络已关闭",
       );
+      await load();
     } catch (error) {
       setEnabled(!next);
       toast.error(error instanceof Error ? error.message : "切换失败");
@@ -218,12 +289,21 @@ export function WifiGuestPage() {
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!form.ssid.trim()) {
-      toast.error("请填写访客 SSID");
+    if (!canWrite || loading) return;
+    const maxClients = Number(form.maxClients);
+    if (!Number.isSafeInteger(maxClients) || maxClients < 1 || maxClients > maxWifiClients) {
+      toast.error(`最大接入数需为 1–${maxWifiClients} 的整数`);
       return;
     }
-    if (form.authMode !== "OPEN" && !/^[0-9a-zA-Z!#()+\-./%=?@^_{|}~]{4,63}$/.test(form.password)) {
-      toast.error("访客密码需为 4–63 位有效字符");
+    if (!form.ssid.trim() || new TextEncoder().encode(form.ssid).length > 32) {
+      toast.error("访客 SSID 限 1–32 字节");
+      return;
+    }
+    if (
+      form.authMode !== "OPEN" &&
+      !/^(?:[\x20-\x7e]{8,63}|[a-fA-F0-9]{64})$/.test(form.password)
+    ) {
+      toast.error("访客密码需为 8–63 位 ASCII 字符或 64 位十六进制密钥");
       return;
     }
     setLoading(true);
@@ -234,11 +314,14 @@ export function WifiGuestPage() {
         m_HideSSID: form.hide,
         m_MAX_Access_num: form.maxClients,
         m_AuthMode: form.authMode,
-        cipher: form.cipher,
-        m_NoForwarding: form.noForwarding,
-        m_show_qrcode_flag: form.showQr,
+        m_NoForwarding: form.noForwarding ? "1" : "0",
+        m_show_qrcode_flag: form.showQr ? "1" : "0",
       };
-      if (form.authMode !== "OPEN") {
+      if (form.authMode === "OPEN") {
+        payload.cipher = "NONE";
+        payload.m_EncrypType = "NONE";
+      } else {
+        payload.cipher = form.cipher;
         payload.m_EncrypType = form.cipher;
         payload.m_WPAPSK1 = safeBtoa(form.password);
       }
@@ -263,12 +346,17 @@ export function WifiGuestPage() {
             <Switch
               label="启用访客网络"
               checked={enabled}
-              disabled={loading}
+              disabled={loading || !canWrite}
               onCheckedChange={toggleMultiSsid}
             />
           </div>
         }
       />
+      {!loading && !canWrite && (
+        <p role="status" className="text-sm text-muted-foreground">
+          当前固件未确认支持副 SSID 设置，已保留查询入口。
+        </p>
+      )}
       <SettingsLayout
         aside={
           <HelpCard>
@@ -277,14 +365,14 @@ export function WifiGuestPage() {
           </HelpCard>
         }
       >
-        <SettingsCard title="访客热点" description="SET_WIFI_SSID2_SETTINGS" loading={loading}>
+        <SettingsCard title="访客热点" description="配置副 SSID 无线参数" loading={loading}>
           <form onSubmit={submit} className="grid gap-5">
             <FormField label="网络名称（SSID）" htmlFor="guest-ssid">
               <Input
                 id="guest-ssid"
                 maxLength={32}
                 value={form.ssid}
-                disabled={!enabled}
+                disabled={!canWrite || !enabled}
                 onChange={(event) => setForm((value) => ({ ...value, ssid: event.target.value }))}
               />
             </FormField>
@@ -294,7 +382,7 @@ export function WifiGuestPage() {
                   <Select
                     id="guest-hide"
                     value={form.hide}
-                    disabled={!enabled}
+                    disabled={!canWrite || !enabled}
                     onChange={(event) =>
                       setForm((value) => ({ ...value, hide: event.target.value }))
                     }
@@ -309,9 +397,9 @@ export function WifiGuestPage() {
                   id="guest-max"
                   type="number"
                   min="1"
-                  max="32"
+                  max={maxWifiClients}
                   value={form.maxClients}
-                  disabled={!enabled}
+                  disabled={!canWrite || !enabled}
                   onChange={(event) =>
                     setForm((value) => ({ ...value, maxClients: event.target.value }))
                   }
@@ -324,7 +412,7 @@ export function WifiGuestPage() {
                   <Select
                     id="guest-auth"
                     value={form.authMode}
-                    disabled={!enabled}
+                    disabled={!canWrite || !enabled}
                     onChange={(event) =>
                       setForm((value) => ({ ...value, authMode: event.target.value }))
                     }
@@ -340,7 +428,7 @@ export function WifiGuestPage() {
                   <Select
                     id="guest-cipher"
                     value={form.cipher}
-                    disabled={!enabled || form.authMode === "OPEN"}
+                    disabled={!canWrite || !enabled || form.authMode === "OPEN"}
                     onChange={(event) =>
                       setForm((value) => ({ ...value, cipher: event.target.value }))
                     }
@@ -352,51 +440,50 @@ export function WifiGuestPage() {
                 </NativeSelectWrap>
               </FormField>
             </div>
-            <FormField label="密码" htmlFor="guest-pass">
-              <Input
+            <FormField
+              label="密码"
+              htmlFor="guest-pass"
+              description="8–63 位 ASCII 字符，或 64 位十六进制密钥"
+            >
+              <PasswordInput
                 id="guest-pass"
-                type="password"
                 value={form.password}
-                disabled={!enabled || form.authMode === "OPEN"}
+                disabled={!canWrite || !enabled || form.authMode === "OPEN"}
                 onChange={(event) =>
                   setForm((value) => ({ ...value, password: event.target.value }))
                 }
               />
             </FormField>
-            <div className="grid gap-5 sm:grid-cols-2">
-              <FormField label="客户端隔离" htmlFor="guest-iso">
-                <NativeSelectWrap>
-                  <Select
-                    id="guest-iso"
-                    value={form.noForwarding}
-                    disabled={!enabled}
-                    onChange={(event) =>
-                      setForm((value) => ({ ...value, noForwarding: event.target.value }))
-                    }
-                  >
-                    <option value="0">关闭</option>
-                    <option value="1">启用</option>
-                  </Select>
-                </NativeSelectWrap>
-              </FormField>
-              <FormField label="显示二维码" htmlFor="guest-qr">
-                <NativeSelectWrap>
-                  <Select
-                    id="guest-qr"
-                    value={form.showQr}
-                    disabled={!enabled}
-                    onChange={(event) =>
-                      setForm((value) => ({ ...value, showQr: event.target.value }))
-                    }
-                  >
-                    <option value="0">关闭</option>
-                    <option value="1">启用</option>
-                  </Select>
-                </NativeSelectWrap>
-              </FormField>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background/55 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">客户端隔离</p>
+                  <p className="text-xs text-muted-foreground">隔离访客设备之间互访</p>
+                </div>
+                <Switch
+                  label="客户端隔离"
+                  checked={form.noForwarding}
+                  disabled={!canWrite || !enabled}
+                  onCheckedChange={(checked) =>
+                    setForm((value) => ({ ...value, noForwarding: checked }))
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background/55 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">显示二维码</p>
+                  <p className="text-xs text-muted-foreground">展示访客热点配网二维码</p>
+                </div>
+                <Switch
+                  label="显示二维码"
+                  checked={form.showQr}
+                  disabled={!canWrite || !enabled}
+                  onCheckedChange={(checked) => setForm((value) => ({ ...value, showQr: checked }))}
+                />
+              </div>
             </div>
             <div className="flex justify-end">
-              <Button type="submit" loading={loading} disabled={!enabled}>
+              <Button type="submit" loading={loading} disabled={!canWrite || !enabled}>
                 <Users />
                 保存访客设置
               </Button>
@@ -408,11 +495,21 @@ export function WifiGuestPage() {
   );
 }
 
+function formatMacList(raw?: string) {
+  return (raw || "")
+    .split(";")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
 /** MAC 黑白名单 · 原厂 #filter_mac */
 export function WifiMacFilterPage() {
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState("0");
-  const [listText, setListText] = useState("");
+  const [whiteText, setWhiteText] = useState("");
+  const [blackText, setBlackText] = useState("");
+  const confirm = useConfirm();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -421,21 +518,9 @@ export function WifiMacFilterPage() {
         ["ACL_mode", "wifi_mac_black_list", "wifi_mac_white_list"],
         true,
       );
-      const nextMode = data.ACL_mode || "0";
-      setMode(nextMode);
-      const list =
-        nextMode === "1"
-          ? data.wifi_mac_white_list || ""
-          : nextMode === "2"
-            ? data.wifi_mac_black_list || ""
-            : "";
-      setListText(
-        list
-          .split(";")
-          .map((item) => item.trim())
-          .filter(Boolean)
-          .join("\n"),
-      );
+      setMode(data.ACL_mode || "0");
+      setWhiteText(formatMacList(data.wifi_mac_white_list));
+      setBlackText(formatMacList(data.wifi_mac_black_list));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "MAC 过滤读取失败");
     } finally {
@@ -447,21 +532,60 @@ export function WifiMacFilterPage() {
     void load();
   }, [load]);
 
+  const activeText = mode === "1" ? whiteText : mode === "2" ? blackText : "";
+
+  function setActiveText(value: string) {
+    if (mode === "1") setWhiteText(value);
+    if (mode === "2") setBlackText(value);
+  }
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    const macs = listText
-      .split(/[\n;]+/)
-      .map((item) => item.trim().toUpperCase())
-      .filter(Boolean);
-    for (const mac of macs) {
-      if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)) {
-        toast.error(`MAC 地址格式无效：${mac}`);
-        return;
+    const parseAndValidate = (text: string) => {
+      const items = [
+        ...new Set(
+          text
+            .split(/[\n;]+/)
+            .map((item) => item.trim().toUpperCase())
+            .filter(Boolean),
+        ),
+      ];
+      if (items.length > 10) {
+        throw new Error("最多支持配置 10 个 MAC 地址");
       }
+      for (const mac of items) {
+        if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)) {
+          throw new Error(`MAC 地址格式无效：${mac}`);
+        }
+      }
+      return items.join(";");
+    };
+
+    let joined = "";
+    try {
+      if (mode !== "0") {
+        joined = parseAndValidate(activeText);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "MAC 列表校验失败");
+      return;
     }
+
+    if (
+      !(await confirm({
+        title: "保存 MAC 过滤设置？",
+        description:
+          mode === "1"
+            ? "启用白名单后，不在名单内的无线设备（包括当前设备）将被断开。"
+            : "保存后设备将按新规则过滤无线连接。",
+        confirmLabel: "确认保存",
+      }))
+    ) {
+      return;
+    }
+
     setLoading(true);
     try {
-      const joined = macs.join(";");
       const payload: Record<string, unknown> = {
         goformId: "WIFI_MAC_FILTER",
         ACL_mode: mode,
@@ -488,11 +612,11 @@ export function WifiMacFilterPage() {
         aside={
           <HelpCard>
             <p>模式 0 关闭过滤；1 仅允许白名单；2 拒绝黑名单。</p>
-            <p>每行一个 MAC，格式如 AA:BB:CC:DD:EE:FF，保存时以分号提交。</p>
+            <p>白名单与黑名单独立保存，每行一个 MAC（最多 10 个），格式如 AA:BB:CC:DD:EE:FF。</p>
           </HelpCard>
         }
       >
-        <SettingsCard title="过滤规则" description="WIFI_MAC_FILTER" loading={loading}>
+        <SettingsCard title="过滤规则" description="无线终端访问控制" loading={loading}>
           <form onSubmit={submit} className="grid gap-5">
             <FormField label="过滤模式" htmlFor="acl-mode">
               <NativeSelectWrap>
@@ -502,22 +626,22 @@ export function WifiMacFilterPage() {
                   onChange={(event) => setMode(event.target.value)}
                 >
                   <option value="0">关闭</option>
-                  <option value="1">白名单</option>
-                  <option value="2">黑名单</option>
+                  <option value="1">白名单（仅允许列表内设备）</option>
+                  <option value="2">黑名单（拒绝列表内设备）</option>
                 </Select>
               </NativeSelectWrap>
             </FormField>
             <FormField
               label={mode === "1" ? "白名单 MAC" : mode === "2" ? "黑名单 MAC" : "MAC 列表"}
               htmlFor="mac-list"
-              description="每行一个地址"
+              description="每行一个地址，最多 10 个"
             >
               <Textarea
                 id="mac-list"
-                className="min-h-40 font-mono text-xs"
+                className="min-h-40 font-mono text-base sm:text-sm"
                 disabled={mode === "0"}
-                value={listText}
-                onChange={(event) => setListText(event.target.value)}
+                value={activeText}
+                onChange={(event) => setActiveText(event.target.value)}
                 placeholder={"AA:BB:CC:DD:EE:FF\n11:22:33:44:55:66"}
               />
             </FormField>
@@ -536,26 +660,44 @@ export function WifiMacFilterPage() {
 
 /** Internet Wi-Fi / AP Station · 原厂 #wlan_station */
 export function WifiApStationPage() {
+  const [profileRevision, setProfileRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [enabled, setEnabled] = useState(false);
   const [status, setStatus] = useState({
     ssid: "",
     ipStatus: "",
     profile: "",
+    priority: "",
   });
+  const confirm = useConfirm();
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const data = await getValues(
-        ["wifi_sta_connection", "EX_SSID1", "sta_ip_status", "EX_wifi_profile", "ap_station_mode"],
+        [
+          "wifi_sta_connection",
+          "EX_SSID1",
+          "sta_ip_status",
+          "EX_wifi_profile",
+          "pswan_priority",
+          "wifiwan_priority",
+          "ethwan_priority",
+        ],
         true,
       );
+      const hasPriority = data.wifiwan_priority !== "" && data.pswan_priority !== "";
+      const priority = hasPriority
+        ? Number(data.wifiwan_priority) > Number(data.pswan_priority)
+          ? "Wi-Fi 优先"
+          : "蜂窝优先"
+        : "";
       setEnabled(data.wifi_sta_connection === "1");
       setStatus({
         ssid: data.EX_SSID1 || "",
         ipStatus: data.sta_ip_status || "",
-        profile: data.EX_wifi_profile || data.ap_station_mode || "",
+        profile: data.EX_wifi_profile || "",
+        priority,
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "AP Station 读取失败");
@@ -589,9 +731,19 @@ export function WifiApStationPage() {
   }
 
   async function disconnect() {
+    if (
+      !(await confirm({
+        title: "断开上级 Wi-Fi？",
+        description: "设备将断开当前无线中继连接并回切至蜂窝网络。",
+        confirmLabel: "断开连接",
+      }))
+    ) {
+      return;
+    }
     setLoading(true);
     try {
       await submitDevice(postApi({ goformId: "WLAN_SET_STA_DISCON" }), "已请求断开上行 Wi-Fi");
+      setProfileRevision((value) => value + 1);
       await load();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "断开失败");
@@ -621,40 +773,49 @@ export function WifiApStationPage() {
       <SettingsLayout
         aside={
           <HelpCard>
-            <p>启用后设备可扫描并连接外部 Wi-Fi；具体连网界面因固件而异。</p>
+            <p>启用后扫描上级热点，保存密码，再从列表发起连接。</p>
             <p>与热点同时开启时，部分机型会限制射频能力或重启无线。</p>
           </HelpCard>
         }
       >
-        <SettingsCard title="连接状态" description="WIFI_STA_CONTROL" loading={loading}>
+        <SettingsCard title="连接状态" description="查看当前无线上行接入与优先级" loading={loading}>
           <div className="grid gap-4 sm:grid-cols-3">
-            <div className="rounded-xl border border-border bg-background/55 p-4">
+            <div className="min-w-0 rounded-xl border border-border bg-background/55 p-4">
               <p className="text-xs text-muted-foreground">上级 SSID</p>
-              <p className="mt-1 font-medium">{status.ssid || "—"}</p>
+              <p className="mt-1 truncate font-medium" title={status.ssid || "—"}>
+                {status.ssid || "—"}
+              </p>
             </div>
-            <div className="rounded-xl border border-border bg-background/55 p-4">
+            <div className="min-w-0 rounded-xl border border-border bg-background/55 p-4">
               <p className="text-xs text-muted-foreground">IP 状态</p>
-              <p className="mt-1 font-medium">{status.ipStatus || "—"}</p>
+              <p className="mt-1 break-all font-medium">{status.ipStatus || "—"}</p>
             </div>
-            <div className="rounded-xl border border-border bg-background/55 p-4">
-              <p className="text-xs text-muted-foreground">配置 / 模式</p>
-              <p className="mt-1 font-medium">{status.profile || "—"}</p>
+            <div className="min-w-0 rounded-xl border border-border bg-background/55 p-4">
+              <p className="text-xs text-muted-foreground">配置 / 优先级</p>
+              <p className="mt-1 truncate font-medium">
+                {[status.profile, status.priority].filter(Boolean).join(" · ") || "—"}
+              </p>
             </div>
           </div>
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
             <Badge variant={enabled ? "success" : "secondary"}>
               {enabled ? "已启用" : "已关闭"}
             </Badge>
-            <div className="flex gap-2">
-              <Button variant="outline" onClick={load} loading={loading}>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={() => void load()} loading={loading}>
                 刷新状态
               </Button>
-              <Button variant="outline" onClick={disconnect} loading={loading} disabled={!enabled}>
+              <Button
+                variant="outline"
+                onClick={() => void disconnect()}
+                loading={loading}
+                disabled={!enabled}
+              >
                 <Link2 />
                 断开连接
               </Button>
               {!enabled ? (
-                <Button onClick={() => toggle(true)} loading={loading}>
+                <Button onClick={() => void toggle(true)} loading={loading}>
                   <Save />
                   启用上行
                 </Button>
@@ -662,6 +823,7 @@ export function WifiApStationPage() {
             </div>
           </div>
         </SettingsCard>
+        {enabled ? <StationProfiles key={profileRevision} onConnected={load} /> : null}
       </SettingsLayout>
     </div>
   );

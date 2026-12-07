@@ -5,6 +5,7 @@ import {
   configureDeviceApi,
   getLanClients,
   getMessages,
+  getResideBand,
   getValues,
   getWifiClients,
   INFO_FIELDS,
@@ -15,7 +16,21 @@ import {
 import { useDeviceStore } from "@/features/device/store";
 import type { DeviceCapabilities } from "@/features/device/types";
 
-const SIGNAL_FIELDS = ["network_type", "sub_network_type", "rssi", "rscp", "lte_rsrp"];
+const SIGNAL_FIELDS = [
+  "network_type",
+  "sub_network_type",
+  "rssi",
+  "rscp",
+  "lte_rsrp",
+  "detail_cell_rsrq",
+  "detail_cell_rssi",
+  "detail_cell_pci",
+  "detail_cell_sinr",
+  "detail_cell_id",
+  "wan_ipaddr",
+  "ipv6_wan_ipaddr",
+  "simcard_roam",
+];
 
 let refreshHandler: (() => Promise<void>) | null = null;
 
@@ -33,13 +48,18 @@ function mapCapabilities(data: Record<string, string>): DeviceCapabilities {
       data.cstm_webui_bandselect === "1" ||
       data.cstm_webui_bandselect === "2",
     dnsManual: data.dns_manual_func_enable === "1" || data.dns_manual_func_enable === "2",
-    imei: data.cstm_webui_imei === "1" || data.cstm_webui_imei === "2",
+    imei:
+      data.cstm_webui_imei === "1" ||
+      data.cstm_webui_imei === "2" ||
+      (Boolean(data.cstm_webui_imei) && data.cstm_webui_imei !== "0"),
+    phonebook: data.need_support_pb !== "no",
   };
 }
 
 export function DeviceRuntime() {
   const authStatus = useDeviceStore((state) => state.authStatus);
   const setAuthStatus = useDeviceStore((state) => state.setAuthStatus);
+  const setPasswordChanged = useDeviceStore((state) => state.setPasswordChanged);
   const setConfig = useDeviceStore((state) => state.setConfig);
   const setCapabilities = useDeviceStore((state) => state.setCapabilities);
   const updateNetwork = useDeviceStore((state) => state.updateNetwork);
@@ -62,6 +82,9 @@ export function DeviceRuntime() {
         const session = await checkSession();
         if (!active) return;
         setAuthStatus(session.loginfo === "ok" ? "authenticated" : "anonymous");
+        if (session.loginfo === "ok") {
+          setPasswordChanged(session.psw_changed !== "0");
+        }
       } catch {
         if (active) setAuthStatus("anonymous");
       }
@@ -71,7 +94,7 @@ export function DeviceRuntime() {
       active = false;
       infoLoaded.current = false;
     };
-  }, [setAuthStatus, setConfig]);
+  }, [setAuthStatus, setConfig, setPasswordChanged]);
 
   const poll = useCallback(async () => {
     if (useDeviceStore.getState().polling) return;
@@ -89,17 +112,33 @@ export function DeviceRuntime() {
       }
       updateNetwork(network);
 
-      const [signalResult, lanResult, wifiResult, messagesResult, infoResult, capsResult] =
-        await Promise.allSettled([
-          getValues(SIGNAL_FIELDS, true),
-          getLanClients(),
-          getWifiClients(),
-          getMessages(),
-          infoLoaded.current ? Promise.resolve(null) : getValues(INFO_FIELDS, true),
-          loadDeviceCapabilities(),
-        ]);
+      const [
+        signalResult,
+        bandResult,
+        lanResult,
+        wifiResult,
+        messagesResult,
+        infoResult,
+        capsResult,
+      ] = await Promise.allSettled([
+        getValues(SIGNAL_FIELDS, true),
+        getResideBand(),
+        getLanClients(),
+        getWifiClients(),
+        getMessages(),
+        infoLoaded.current ? Promise.resolve(null) : getValues(INFO_FIELDS, true),
+        loadDeviceCapabilities(),
+      ]);
 
-      if (signalResult.status === "fulfilled") updateSignal(signalResult.value);
+      const nextSignal = {
+        ...(signalResult.status === "fulfilled" ? signalResult.value : {}),
+        ...(bandResult.status === "fulfilled"
+          ? { reside_band: bandResult.value.result || "" }
+          : {}),
+      };
+      if (Object.keys(nextSignal).length > 0) {
+        updateSignal(nextSignal);
+      }
       const current = useDeviceStore.getState().snapshot;
       updateClients(
         lanResult.status === "fulfilled" ? lanResult.value : current.lanClients,
@@ -140,10 +179,24 @@ export function DeviceRuntime() {
   }, [poll]);
 
   useEffect(() => {
+    const store = useDeviceStore.getState();
+    store.setFactorySession(false);
     if (authStatus !== "authenticated") return;
+    let active = true;
+    // The stock UI compares the current session with the factory account.
+    void getValues(["current_Password", "root_Password"], true).then(
+      ({ current_Password, root_Password }) => {
+        if (active)
+          store.setFactorySession(Boolean(root_Password && current_Password === root_Password));
+      },
+      () => undefined,
+    );
     void poll();
     const timer = window.setInterval(poll, 2500);
-    return () => window.clearInterval(timer);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [authStatus, poll]);
 
   return null;

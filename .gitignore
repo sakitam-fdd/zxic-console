@@ -5,6 +5,7 @@ dist-ssr
 *.local
 .eslintcache
 report.html
+.tmp
 
 yarn.lock
 npm-debug.log*

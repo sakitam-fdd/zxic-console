@@ -1,16 +1,24 @@
-import { lazy, Suspense } from "react";
-import { HashRouter, Navigate, Outlet, Route, Routes } from "react-router-dom";
+import { lazy, type ReactNode, Suspense } from "react";
+import { HashRouter, Navigate, Outlet, Route, Routes, useNavigate } from "react-router-dom";
 import { Toaster } from "sonner";
 import { ThemeProvider } from "@/app/theme-provider";
 import { AppShell } from "@/components/app-shell";
-import { LoadingScreen } from "@/components/page";
+import { EmptyState, LoadingScreen } from "@/components/page";
+import { Button } from "@/components/ui/primitives";
 import { DeviceRuntime } from "@/features/device/runtime";
 import { useDeviceStore } from "@/features/device/store";
+import type { DeviceCapabilities } from "@/features/device/types";
 import { ConfirmProvider } from "@/features/feedback/confirm-provider";
 
+const SetupPage = lazy(() => import("@/pages/network/setup-page"));
 const LoginPage = lazy(() => import("@/pages/auth/login-page"));
 const DashboardPage = lazy(() => import("@/pages/dashboard/dashboard-page"));
 const PasswordPage = lazy(() => import("@/pages/account/password-page"));
+const GuestSdSharePage = lazy(() =>
+  import("@/pages/advanced/sd-card-page").then((module) => ({
+    default: module.GuestSdSharePage,
+  })),
+);
 
 const WifiPages = {
   Quick: lazy(() =>
@@ -98,6 +106,7 @@ const NetworkPages = {
 };
 
 const AdvancedPages = {
+  Overview: lazy(() => import("@/pages/advanced/overview-page")),
   Sim: lazy(() =>
     import("@/pages/advanced/advanced-pages").then((module) => ({
       default: module.SimSwitchPage,
@@ -136,6 +145,11 @@ const AdvancedPages = {
   Fota: lazy(() =>
     import("@/pages/advanced/extra-advanced-pages").then((module) => ({
       default: module.FotaPage,
+    })),
+  ),
+  SdCard: lazy(() =>
+    import("@/pages/advanced/sd-card-page").then((module) => ({
+      default: module.SdCardPage,
     })),
   ),
 };
@@ -188,6 +202,33 @@ const SecurityPages = {
   ),
 };
 
+function CapabilityGuard({
+  capability,
+  children,
+}: {
+  capability: keyof DeviceCapabilities;
+  children: ReactNode;
+}) {
+  const enabled = useDeviceStore((state) => state.capabilities[capability]);
+  const navigate = useNavigate();
+  if (!enabled) {
+    return (
+      <EmptyState
+        title="当前固件未开放此设置"
+        description={
+          capability === "phonebook" ? "设备报告电话本不可用。" : "设备返回的功能开关处于关闭状态。"
+        }
+        action={
+          <Button variant="outline" onClick={() => navigate("/")}>
+            返回设备总览
+          </Button>
+        }
+      />
+    );
+  }
+  return <>{children}</>;
+}
+
 function AuthGuard() {
   const authStatus = useDeviceStore((state) => state.authStatus);
   if (authStatus === "checking") return <LoadingScreen />;
@@ -208,6 +249,7 @@ export default function App() {
           <Suspense fallback={<RouteLoader />}>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
+              <Route path="/httpshare-guest" element={<GuestSdSharePage />} />
               <Route element={<AuthGuard />}>
                 <Route element={<AppShell />}>
                   <Route index element={<DashboardPage />} />
@@ -217,9 +259,24 @@ export default function App() {
                   <Route path="network/connection" element={<NetworkPages.Connection />} />
                   <Route path="network/select" element={<NetworkPages.Select />} />
                   <Route path="network/wan" element={<NetworkPages.Wan />} />
-                  <Route path="network/vpn" element={<NetworkPages.Vpn />} />
+                  <Route
+                    path="network/vpn"
+                    element={
+                      <CapabilityGuard capability="vpn">
+                        <NetworkPages.Vpn />
+                      </CapabilityGuard>
+                    }
+                  />
                   <Route path="network/apn" element={<NetworkPages.Apn />} />
-                  <Route path="network/phonebook" element={<NetworkPages.Phonebook />} />
+                  <Route path="network/setup" element={<SetupPage />} />
+                  <Route
+                    path="network/phonebook"
+                    element={
+                      <CapabilityGuard capability="phonebook">
+                        <NetworkPages.Phonebook />
+                      </CapabilityGuard>
+                    }
+                  />
                   <Route path="wifi/clients" element={<WifiPages.Clients />} />
                   <Route path="wifi/guest" element={<WifiPages.Guest />} />
                   <Route path="wifi/performance" element={<WifiPages.Performance />} />
@@ -229,7 +286,14 @@ export default function App() {
                   <Route path="wifi/mac-filter" element={<WifiPages.MacFilter />} />
                   <Route path="wifi/ap-station" element={<WifiPages.ApStation />} />
                   <Route path="messages" element={<NetworkPages.Messages />} />
-                  <Route path="messages/ussd" element={<NetworkPages.Ussd />} />
+                  <Route
+                    path="messages/ussd"
+                    element={
+                      <CapabilityGuard capability="ussd">
+                        <NetworkPages.Ussd />
+                      </CapabilityGuard>
+                    }
+                  />
                   <Route path="external" element={<NetworkPages.External />} />
                   <Route path="security/firewall" element={<SecurityPages.Hub />} />
                   <Route path="security/port-filter" element={<SecurityPages.PortFilter />} />
@@ -240,12 +304,21 @@ export default function App() {
                   <Route path="security/rate-limit" element={<SecurityPages.RateLimit />} />
                   <Route path="security/url-filter" element={<SecurityPages.UrlFilter />} />
                   <Route path="security/parental" element={<SecurityPages.Parental />} />
+                  <Route path="advanced" element={<AdvancedPages.Overview />} />
                   <Route path="advanced/pin" element={<AdvancedPages.Pin />} />
                   <Route path="advanced/sim" element={<AdvancedPages.Sim />} />
                   <Route path="advanced/bands" element={<AdvancedPages.Bands />} />
                   <Route path="advanced/fota" element={<AdvancedPages.Fota />} />
+                  <Route path="advanced/sd-card" element={<AdvancedPages.SdCard />} />
                   <Route path="advanced/ddns" element={<AdvancedPages.Ddns />} />
-                  <Route path="advanced/tr069" element={<AdvancedPages.Tr069 />} />
+                  <Route
+                    path="advanced/tr069"
+                    element={
+                      <CapabilityGuard capability="tr069">
+                        <AdvancedPages.Tr069 />
+                      </CapabilityGuard>
+                    }
+                  />
                   <Route path="advanced/at" element={<AdvancedPages.At />} />
                   <Route path="advanced/device" element={<AdvancedPages.Device />} />
                 </Route>
@@ -254,7 +327,13 @@ export default function App() {
             </Routes>
           </Suspense>
         </HashRouter>
-        <Toaster richColors closeButton position="top-right" />
+        <Toaster
+          richColors
+          closeButton
+          position="top-center"
+          offset={{ top: 76 }}
+          mobileOffset={{ top: 76 }}
+        />
       </ConfirmProvider>
     </ThemeProvider>
   );
